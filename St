@@ -1,0 +1,2842 @@
+
+////////////////////////////////////////////////////////////////////////////////
+// FICHIER : include/DataTypes.h
+////////////////////////////////////////////////////////////////////////////////
+
+#pragma once
+#include <QString>
+#include <QStringList>
+#include <QList>
+#include <QVector>
+#include <QPointF>
+#include <QMetaType>
+
+enum class UserProfile { Operator, Administrator };
+
+struct ConnectionConfig {
+    QString chassis;
+    int     slot       = 1;
+    QString interface_;
+    UserProfile profile = UserProfile::Operator;
+    bool    offline    = false;   // true = ouvert sans materiel (aucune mesure)
+};
+
+struct HydrophoneConfig {
+    int     id = 1;
+    int     channel = 1;            // numero de voie 1..6 sur la PXIe-4480
+    double  gain = 20.0;            // gain preampli en dB
+    int     sampleRate = 96000;
+    double  dynamic = 10.0;         // +/- volts
+    double  distance = 1.0;
+    double  depth = 0.5;
+    QString model;
+    QString sensitivityFile;
+    // v23 : donnees utiles a la mesure TVR / TCR (page Geometrie et correction, catalogue Test.db)
+    QString label;
+    double  celerity = 1500.0;      // m/s
+    double  sourceDepth = 1.0;      // profondeur de l'emetteur (m)
+    QVector<QPointF> sensitivity;   // (Hz, dB re 1 V/uPa) du modele d'hydrophone
+    QVector<QPointF> tankCorrection;// (Hz, dB a ajouter) si la correction de cuve est active, sinon vide
+};
+
+struct AmplifierConfig {
+    int     id = 1;
+    QString wavFile;
+    QString cls;                    // "AB" | "D"
+    int     wavChannel = 1;         // canal du WAV utilise
+    QString filterFile;
+    QString carrierType = "Triangle";
+    double  carrierFreq = 38400.0;
+    double  amplitude = 1.0;
+    double  offset = 0.0;
+    QString mliPin;                 // ligne/pin de la carte numerique pour cette voie
+    int     tempProbeCount = 2;
+    QString tempType = "K";
+    double  tempAcqFreq = 1.0;
+    QString tempLabel;
+    QStringList tempChannels;       // voies PXIe-4353 choisies ("ai3"...) ; vide = affectation sequentielle (ancien mode)
+    QStringList tempLabels;         // un libelle par sonde (facultatif)
+    QStringList tempTypes;          // type de thermocouple par sonde (facultatif)
+    int     voltChannelCount = 2;
+    QString voltDivision = "1/10";
+    double  voltAcqFreq = 10.0;
+    QString voltLabel;
+    int     currChannelCount = 0;
+    QString currDivision = "1/10";
+    double  currAcqFreq = 10.0;
+    QString currLabel;
+    // v23 : sortie analogique classe AB (PXIe-5413), pour la mesure TVR / TCR
+    QString aoVoie;                 // "Générateur/ao0" | "Générateur/ao1" (vide si classe D)
+    bool    highZ = true;           // charge haute impedance (sinon 50 ohm)
+    double  maxVpp = 24.0;          // pleine echelle du 5413 pour cette charge
+    double  extGain = 1.0;          // gain en tension de l'ampli externe declare
+};
+
+// Voie de mesure tension / courant lue sur un module PXIe-5108 (NI-SCOPE). CH1..CH8 = 1er module, CH9..CH16 = 2e.
+struct ScopeChannelCfg {
+    QString label;
+    QChar   kind = 'V';             // 'V' ou 'I'
+    int     ch = 1;                 // CH1..CH16
+    double  rangeVpp = 40.0;        // calibre de la voie (Vpp)
+    bool    dc = true;              // couplage DC (sinon AC)
+    double  impedanceOhm = 1e6;     // 1 MOhm ou 50 Ohm
+    double  factor = 1.0;           // grandeur physique = tension lue x factor (rapport de sonde, ou 1 / sensibilite V/A)
+    int     amp = 0;                // ampli proprietaire de la sonde (1..n), pour la supervision
+    QString simRole;                // role dans l'analyse transformateur ("Vp","Ip","Vs","Is","Va","Ia") : sert a la simulation
+};
+
+Q_DECLARE_METATYPE(ScopeChannelCfg)
+
+// Bloc d'echantillons d'une voie 5108 (unite physique), transmis a l'analyse transformateur.
+struct ScopeBlock {
+    QString label;
+    QChar   kind = 'V';
+    int     module = 0;             // index du module 5108 (0 = CH1-8, 1 = CH9-16) : deux voies ne sont simultanees que sur le meme module
+    double  fs = 0;                 // cadence reelle (1 / xIncrement renvoye par NI-SCOPE)
+    QVector<double> x;
+};
+Q_DECLARE_METATYPE(ScopeBlock)
+
+// Analyse transformateur d'un ampli (page Ampli i > Analyse transformateur).
+struct TransfoCfg {
+    int     amp = 1;
+    bool    enabled = false;
+    QString vp, ip, vs, is, va, ia;     // libelles des voies 5108 par role ; vide = non cablee
+    double  np = 13, ns = 39;
+    double  aeMm2 = 233;                // E42/21/20 (Ferroxcube)
+    double  bsat25mT = 470, bsat100mT = 380;   // references 3C90
+    double  alertPct = 80;              // alerte en % de Bsat 100 C
+    double  fFixedHz = 0;               // > 0 : fondamentale imposee
+    double  fMinHz = 500, fMaxHz = 200e3;
+    double  fsHz = 1e6;                 // cadence demandee au 5108 pendant l'analyse
+    double  blockMs = 100;              // duree de chaque lecture
+};
+
+struct SvConfig {
+    int    listenChannel = 1;
+    int    hydrophoneId  = 0;
+    double gain          = 20.0;
+    int    sampleRate    = 96000;
+    double pitchMin = 0,   pitchMax = 360;
+    double rollMin  = 0,   rollMax  = 90;
+    double angularResolution = 1.0;
+    double measureTime       = 100.0;
+    double freqMin  = 20000, freqMax = 80000;
+    double freqStep = 1000;
+    double hydroDepth      = 0.5;
+    double transducerDepth = 1.0;
+    double distance        = 1.5;
+};
+
+// Parametres d'enregistrement (page Banc et operateur) : duree, dossier, declenchement
+struct RecordConfig {
+    double  durationS = 0.0;        // 0 = jusqu'a l'arret manuel
+    QString dir;                    // vide = Documents/Acoustimeter/enregistrements
+    int     mode = 0;               // 0 manuel, 1 evenement, 2 voie
+    int     event = 0;              // 0 debut de lecture, 1 debut de scenario, 2 fin de scenario
+    QString chan;                   // voie source ("CH3", "Température/ai2", "Enregistreur/ai0")
+    bool    rising = true;
+    double  threshold = 0.0;
+    int     edge = 0;               // v62 : 0 montant, 1 descendant, 2 les deux
+    double  hysteresis = 0.0;       // v62 : seuil de rearmement (le signal doit passer a niveau -/+ seuil avant le front)
+};
+
+struct SystemConfig {
+    ConnectionConfig        connection;
+    QList<HydrophoneConfig> hydrophones;
+    QList<AmplifierConfig>  amplifiers;
+    QList<ScopeChannelCfg>  scope;          // voies V / I actives, tous amplis confondus
+    QList<TransfoCfg>       transfo;        // analyse transformateur, un element par ampli
+    SvConfig                sv;
+    RecordConfig            rec;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+// FICHIER : include/BenchPage.h
+////////////////////////////////////////////////////////////////////////////////
+
+#pragma once
+// Page « Banc et opérateur » : identité de la configuration, operateur, nombre d'equipements,
+// acquisition (frequences, duree, dossier, trigger) et acces au catalogue Test.db.
+#include "DataTypes.h"
+#include "UiKit.h"
+#include <QJsonObject>
+
+class QLineEdit; class QSpinBox;
+
+class BenchPage : public Ui::ConfigPage
+{
+    Q_OBJECT
+public:
+    explicit BenchPage(QWidget* parent = nullptr);
+    int ampCount() const;
+    int hydroCount() const;
+    void setCounts(int amps, int hydros);
+    QString name() const;
+    QString operatorName() const;
+    QString operatorLastName() const;
+    QString operatorFirstName() const;
+    double acquisitionHz(const QString& group) const;       // "temperature" | "tension_courant" | "hydrophones" ; 0 si vide
+    RecordConfig recordConfig() const;
+    QString dbPath() const;
+    void setDbPath(const QString& p);
+    void setCatalogStatus(bool ok, const QString& text);
+    void setTriggerChannels(const QStringList& channels);
+    QStringList triggerChannels() const { return m_channels; }   // v62 : voies proposees dans SAVE-TRIG
+    void setRecordConfig(const RecordConfig& r);              // v62 : reglages venus du menu SAVE-TRIG de la Supervision
+    void setChannelSummary(const QString& text);
+    QJsonObject toJson() const;                              // nom, operateur, frequences, enregistrement, nombres
+    void fromJson(const QJsonObject& o);
+    QString validate() const override;
+signals:
+    void countsChanged();
+    void catalogPathChosen(const QString& path);
+    void manageDbRequested();   // v46 : bouton « Gérer la base… »
+private:
+    void updateSizes(); void updateTrigger(); void chooseFolder(); void chooseDb();
+    QLineEdit *m_name, *m_opName, *m_opFirst, *m_dir, *m_duration, *m_threshold, *m_db;
+    QSpinBox *m_nAmp, *m_nHyd;
+    QMap<QString, QLineEdit*> m_fe; QMap<QString, QLabel*> m_size;
+    QComboBox *m_mode, *m_event, *m_chan, *m_edge;
+    QLabel *m_catStatus, *m_summary, *m_chanInfo;
+    QLineEdit* m_hyst = nullptr; QWidget* m_durLabel = nullptr;   // v62 (champs masques, regles depuis SAVE-TRIG)
+    QStringList m_channels; bool m_busy = false;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+// FICHIER : include/ConfigWindow.h
+////////////////////////////////////////////////////////////////////////////////
+
+#pragma once
+#include <QSet>
+// Fenetre de configuration des amplificateurs et des hydrophones.
+// Navigation en arbre : Banc > Reglages des equipements > Ampli i > (MLI > 4 etapes | sondes) / Hydrophone j > 2 pages.
+#include <QMainWindow>
+#include <QVector>
+#include <QMap>
+#include <QJsonObject>
+#include <QTimer>
+#include "DataTypes.h"
+#include "Catalog.h"
+#include "ChannelRegistry.h"
+
+class QTreeWidget; class QTreeWidgetItem; class QStackedWidget; class QLabel; class QPushButton;
+class BenchPage; class ToolsWidget; class ProbePage;
+class MliModel; class MliWavPage; class MliFilterPage; class MliAmpPage; class MliVoicesPage;
+class HydroModel; class HydroRxPage; class HydroGeoPage;
+class AnalogModel; class AmpClassPage; class AnalogVoicePage; class AnalogLivePage; class TransfoPage;
+namespace Ui { class ConfigPage; }
+
+class ConfigWindow : public QMainWindow
+{
+    Q_OBJECT
+public:
+    explicit ConfigWindow(QWidget* parent = nullptr);
+    ~ConfigWindow() override;
+    SystemConfig config() const;
+    void showPage(QWidget* page);
+    // v50 : signaux des amplis en classe AB pour « Démarrer émission » (meme preparation que l'onglet Live)
+    struct AbOutput { int amp = 0; QVector<float> x; double fs = 0; QString channel; bool highZ = true; double peak = 0; };
+    bool buildAnalogOutputs(QList<AbOutput>* outs, QString* err, const QSet<int>& only = {});   // only : amplis retenus (vide = tous)
+    class ScenarioSeqPage* scenarioPage() const { return m_scenSeq; }   // v58
+    class DbManagerPage* dbManagerPage() const { return m_dbMgr; }      // v59 : affichee depuis la Supervision
+    bool setScopeRange(const QString& label, const QString& range);    // v60 : calibre d'une voie 5108 (nom du trace), depuis la Supervision
+    void setRecordConfig(const RecordConfig& r);                       // v62 : reglages du menu SAVE-TRIG
+    QStringList triggerChannels() const;                               // v62 : voies proposees dans SAVE-TRIG
+    int ampCount() const;
+    // v51 : trames MLI (PXIe-6537) d'un signal de mesure x (normalise, cadence fs) avec les reglages MLI de l'ampli ampId (classe D).
+    // Le WAV de la configuration est remplace par x ; filtre applique seulement si applyFilter. carrierHz = frequence de decoupage.
+    bool buildMliBurst(int ampId, const QVector<float>& x, double fs, bool applyFilter, QVector<quint32>* words, double* clockHz, double* carrierHz, QString* err);
+public slots:
+    void setMliResult(int ampId, bool ok, const QString& message, const QVector<quint8>& preview);
+public slots:
+    // Trames MLI de tous les amplis en classe D (mots 32 bits, bit k-1 = MLIk) pour « Démarrer émission » ; faux + message si impossible
+    bool buildMliLines(QVector<quint32>* words, double* clockHz, QString* err, bool allowNone = false, const QSet<int>& only = {});
+    void setLinesStatus(bool ok, const QString& message);
+    void setAnalogStatus(bool ok, const QString& message);    // retour du PXIe-5413 vers les pages Live (classe AB)     // retour de la carte numerique vers les apercus
+signals:
+    void configChanged(const SystemConfig& config);
+    void generateMliRequested(const AmplifierConfig& cfg);
+    void ampVoieToggled(int ampId, bool on);
+    void linesEmissionRequested(int ampId, const QVector<quint32>& samples, double clockHz, bool bypassThermal);
+    void linesStopRequested(const QString& why);
+    void analogOutputRequested(int ampId, const QVector<float>& x, double fs, const QString& voie, bool highZ, double peakV, bool bypassThermal);
+    void analogOutputPeakChanged(int ampId, double peakV);
+    void analogOutputStopRequested(const QString& why);
+    void analogTransportRequested(int ampId, const QString& action);   // Play / Pause / Stop de l'onglet Live (classe AB)
+    void hardwareMappingChanged();
+    void dbManagerRequested();                                         // v59 : bouton « Gérer la base… » de la page Banc
+
+private slots:
+    void onValidate();
+    void onTreeSelection();
+    void goPrevious(); void goNext();
+    void scheduleValidation();
+
+private:
+    struct AmpUi {
+        MliModel* mli = nullptr; MliWavPage* wav = nullptr; MliFilterPage* filter = nullptr; MliAmpPage* cfg = nullptr; MliVoicesPage* voices = nullptr;
+        ProbePage *volt = nullptr, *curr = nullptr, *temp = nullptr; QWidget* section = nullptr; QWidget* mliSection = nullptr;
+        QTreeWidgetItem *item = nullptr, *clsItem = nullptr, *mliItem = nullptr, *anaItem = nullptr;
+        AnalogModel* ana = nullptr; MliWavPage* awav = nullptr; MliFilterPage* afilter = nullptr; AnalogVoicePage* avoice = nullptr; AnalogLivePage* alive = nullptr;
+        AmpClassPage* cls = nullptr; QWidget* anaSection = nullptr;
+        TransfoPage* transfo = nullptr;     // nul si l'analyse transformateur est desactivee (option CMake)
+        QJsonObject transfoRaw;             // reglages d'analyse lus dans la base, conserves quand la page n'existe pas
+    };
+    struct HydroUi { HydroModel* model = nullptr; HydroRxPage* rx = nullptr; HydroGeoPage* geo = nullptr; QWidget* section = nullptr; QTreeWidgetItem* item = nullptr; };
+
+    void buildUi(); void buildTree();
+    QTreeWidgetItem* addItem(QTreeWidgetItem* parent, const QString& text, QWidget* page, int index = -1);
+    void syncEquipment();
+    void createAmp(int number); void destroyAmp(int number);
+    void createHydro(int number); void destroyHydro(int number);
+    void gotoItem(QTreeWidgetItem* it);
+    QWidget* makeSection(const QString& title, const QString& text, const QList<QPair<QString, QTreeWidgetItem*>>& links);
+    QStringList ampNames() const;
+    QJsonObject ampJson(int index, bool forStash = false) const;
+    void applyAmpClass(int index, bool carryOver);
+    void rebuildAmpSection(int index);
+    void updateDistanceAvailability();
+    QList<Ui::ConfigPage*> activePages(const AmpUi& a) const;
+    QJsonObject buildJson() const;
+    void applyJson(const QJsonObject& root);
+    QStringList validateAll(bool markTree);
+    void updateSummary();
+    bool loadCatalog(const QString& path, bool quiet);
+    AmplifierConfig ampConfig(int index) const;
+    QString generationBlocker(int index) const;
+    void requestGeneration(int index);
+
+    void saveToDb();
+    bool saveToDbImpl(bool quiet);                 // v41
+    void newConfiguration(); void loadFromDb(); void deleteFromDb();
+
+    Catalog m_cat; ChannelRegistry m_reg;
+    class QCheckBox* m_saveOnValidate = nullptr;   // v41
+    class DbManagerPage* m_dbMgr = nullptr;        // v45
+    QTreeWidget* m_tree = nullptr; QStackedWidget* m_stack = nullptr; QLabel *m_crumb = nullptr, *m_status = nullptr;
+    QPushButton *m_prev = nullptr, *m_next = nullptr;
+    BenchPage* m_bench = nullptr; ToolsWidget* m_tools = nullptr; class QDialog* m_toolsDlg = nullptr;
+    class ScenarioModel* m_scen = nullptr; class ScenarioIoPage* m_scenIo = nullptr; class ScenarioPsuPage* m_scenPsu = nullptr; class ScenarioSeqPage* m_scenSeq = nullptr;
+    QTreeWidgetItem *m_benchItem = nullptr, *m_equipItem = nullptr, *m_scenItem = nullptr, *m_toolsItem = nullptr;
+    QVector<AmpUi> m_amps; QVector<HydroUi> m_hydros;
+    QMap<int, QJsonObject> m_ampStash, m_hydroStash;
+    QMap<QTreeWidgetItem*, QWidget*> m_pageOf; QMap<QWidget*, QTreeWidgetItem*> m_itemOf;
+    QTimer m_validationTimer; bool m_loading = false; QStringList m_lastErrors;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+// FICHIER : include/MainWindow.h
+////////////////////////////////////////////////////////////////////////////////
+
+#pragma once
+#include <QSet>
+#include <QMainWindow>
+#include <QTimer>
+#include <QMap>
+#include <QHash>
+#include <QVector>
+#include <deque>
+#include "DataTypes.h"
+#include "HardwareManager.h"
+
+QT_BEGIN_NAMESPACE
+namespace Ui { class MainWindow; }
+QT_END_NAMESPACE
+
+class GraphWidget;
+class ScopePanel;
+class SpectroWidget;
+class MeasureWindow;
+class ConfigWindow;
+class ReplayWindow;
+namespace BinFile { class Writer; }
+class QLabel;
+class QPushButton;
+class QAction;
+class QVBoxLayout;
+class QGroupBox;
+class QCloseEvent;
+class QScreen;
+
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+public:
+    MainWindow(const ConnectionConfig& cfg, HardwareManager* hw, QWidget* parent = nullptr);
+    ~MainWindow();
+public slots:
+    void toggleTheme();
+    void showConfigAtStart(QScreen* screen = nullptr);                 // v59 / v63 : Configuration ouverte en grand au lancement
+protected:
+    void closeEvent(QCloseEvent* e) override;
+private slots:
+    void onToggleVoie();
+    void appendLog(const QString& level, const QString& msg);
+    void openConfig();
+    void toggleAcquisition();
+    void toggleEmission();
+    void updateEmitButton();
+    bool startEmissionFor(const QSet<int>& only, QString* err);       // v58
+    bool scenarioMli(int amp, const QString& action, QString* err);   // v58
+    void emergencyStop();
+    void blinkLed();
+    void onConfigChanged(const SystemConfig& cfg);
+    void onDevicesDetected(const QVector<NiDevice>& d);
+    void onChannelsConfigured();
+    void onTemperature(const QString& label, double celsius);
+    void onSlow(const QString& label, double value, QChar kind);
+    void onSlowStats(const QString& label, double mean, double vmin, double vmax, QChar kind, double rms);
+    void onScopeBlocks(const QVector<ScopeBlock>& blocks);     // analyse transformateur (v18)
+    void onAcoustic(const QString& key, const QVector<double>& volts, double fs);
+    void onSaturation(const QString& key, bool over);
+    void onHwError(const QString& text);
+    void onMliGenerated(int ampId, bool ok, const QString& msg, const QVector<quint8>& preview);
+    void onEmissionState(bool on);
+    void onAmpVoieToggled(int ampId, bool on);
+    void applyTempLimit();
+    void watchdog();
+    void exportCSV();
+    void openReplay();
+    void openDbManager();                                              // v59 : Gestion de la base (deplacee depuis la Configuration)
+    void onScopeRangeRequested(const QString& key, const QString& range);   // v60
+    void openMeasure();
+    void toggleRecording(bool on);
+    void showDiagnostic();
+private:
+    void setupVoieBar();
+    void rebuildVoieBar();
+    void setupSidebar();
+    void rebuildSidebarLists();
+    void refreshSidebarStatus();
+    void setupCharts();
+    void setupMenuBar();
+    void setupStatusBar();
+    void setupLogView();
+    void showAbout();
+    void updateNiBadge();
+    void setButtonRunning(QPushButton* b, bool running, const QString& idle, const QString& busy);
+
+    struct HistRow { qint64 ms; QString label; QChar kind; double value; };
+
+    Ui::MainWindow* ui = nullptr;
+    HardwareManager* m_hw = nullptr;
+    ConnectionConfig m_connConfig;
+    SystemConfig     m_cfg;
+
+    // v21 : deux panneaux « Signal U/I ou temperature », FFT hydrophones, spectrogramme des hydrophones choisis
+    ScopePanel* m_pTop[2] = {nullptr, nullptr}; ScopePanel* m_pHydro = nullptr;
+    QAction *m_actSide = nullptr, *m_actLog = nullptr; QPushButton* m_bigBtn = nullptr;   // v32 : panneau / terminal masquables
+    void setPanelsVisible(bool side, bool log);
+    SpectroWidget* m_spectro = nullptr;
+    void applyScopeTiming();                  // cadence / duree du 5108 : la plus exigeante des deux panneaux du haut
+    void rebuildPanelSources();
+    // cartes de mesure du panneau de droite (une ligne par voie, meme style que Amplis / Hydrophones)
+    struct MeasRow { QLabel* name = nullptr; QLabel* value = nullptr; QLabel* range = nullptr; QString unit; };
+    QVBoxLayout* m_tempLayout = nullptr; QVBoxLayout* m_voltLayout = nullptr; QVBoxLayout* m_currLayout = nullptr;
+    QHash<QString, MeasRow> m_meas;
+    void rebuildMeasureCards();
+    // carte « Analyse transformateur » : un bloc par ampli dont l'analyse est activee
+    struct TRow { QLabel* value = nullptr; QLabel* sub = nullptr; };
+    QVBoxLayout* m_transfoLayout = nullptr;
+    QMap<int, QMap<QString, TRow>> m_tRows;     // ampli -> ligne ("b", "ratio", "p", "effT", "effG", "thd", "f0")
+    QMap<int, QLabel*> m_tNotes;
+    QMap<int, QStringList> m_tLogged;           // notes deja ecrites au journal depuis le dernier demarrage
+    void rebuildTransfoCards();
+    void resetTransfoValues();
+    void resetMeasureValues();
+    void startMeasures();                 // mesures V / I (5108) : lancees par Lecture ou par le menu Acquisition
+    void stopMeasures();
+    QAction* m_scopeAct = nullptr;
+    QAction* m_recAct = nullptr;
+    QPushButton* m_recButton = nullptr;       // SAVE-TRIG
+    QPushButton* m_recManuButton = nullptr;   // SAVE-MANU
+    bool m_recManual = false;
+    void updateRecButton();
+    // enregistrement : declenchement, duree, signaux de sortie
+    void startRecordingNow(const QString& why);
+    void stopRecordingNow(const QString& why);
+    void checkEventTrigger(const QString& type);
+    void checkChannelTrigger(const QString& label, const float* v, int n);
+    QString triggerLabel() const;                         // voie source -> nom de la voie enregistree
+    void noteMli(const QVector<quint32>& words, double clockHz);
+    void recordAb(int amp, const QVector<float>& volts, double fs);
+    bool m_recArmed = false;
+    QTimer* m_recTimer = nullptr;
+    QString m_trigLabel; bool m_trigHave = false; double m_trigPrev = 0;
+    bool m_trigBelow = false, m_trigAbove = false;            // v62 : signal passe sous (niveau - seuil) / au-dessus de (niveau + seuil)
+    void openTrigMenu();                                      // v62 : menu de reglage du bouton SAVE-TRIG
+    QVector<quint32> m_lastMli; double m_lastMliClk = 0;
+    QMap<int, QVector<float>> m_lastAb; QMap<int, double> m_lastAbFs;
+    void recEvent(const QString& type, const QString& detail = QString());
+    ReplayWindow* m_replay = nullptr;
+    class QDialog* m_dbDlg = nullptr;                                  // v59
+    MeasureWindow* m_measure = nullptr;
+    BinFile::Writer* m_rec = nullptr;
+    QString recordsDir() const;
+    void recAppend(const QString& group, const QString& name, const QString& unit, double fs, const float* v, int n);
+    void recordMli(const QVector<quint32>& words, double clockHz);
+    void feedReplay(const QString& group, const QString& name, const QString& unit, double fs, const float* v, int n);
+
+    ConfigWindow* m_configWindow = nullptr;
+    QTimer* m_ledTimer = nullptr;
+    QTimer* m_watchTimer = nullptr;
+
+    QPushButton* m_acqButton = nullptr;
+    QPushButton* m_emitButton = nullptr;
+    QLabel*      m_ledLabel = nullptr;
+    QLabel*      m_niBadge = nullptr;
+    bool         m_ledOn = false;
+
+    QMap<QString, bool>         m_voies;
+    QMap<QString, QPushButton*> m_voieBtns;
+    QVBoxLayout* m_ampLayout = nullptr;
+    QVBoxLayout* m_hydroLayout = nullptr;
+    QMap<QString, QLabel*> m_stateLbl;
+    QMap<QString, qint64>  m_lastData;
+    QMap<QString, bool>    m_sat;
+
+    std::deque<HistRow> m_history;
+    QString m_logPath;
+private:
+    class QCheckBox* m_noAmpCheck = nullptr;          // v50 : test a l'oscilloscope sans ampli sous tension
+    bool m_supAbPending = false, m_supAbOn = false;   // v50 : sortie 5413 lancee par « Démarrer émission »
+    QSet<int> m_supEmitAmps;
+    QSet<int> m_scenAmps;                             // v58 : amplis emis par le scenario en cours                          // v50 : amplis lances par « Démarrer émission »
+};
+
+////////////////////////////////////////////////////////////////////////////////
+// FICHIER : src/BenchPage.cpp
+////////////////////////////////////////////////////////////////////////////////
+
+#include "BenchPage.h"
+#include <QLineEdit>
+#include <QSpinBox>
+#include <QFileDialog>
+#include <QHBoxLayout>
+#include <QJsonValue>
+#include <cmath>
+
+static bool num(const QString& s, double* v = nullptr) { QString t = s; t.replace(',', '.'); bool ok = false; const double x = t.trimmed().toDouble(&ok); if (v) *v = x; return ok && std::isfinite(x); }
+static const QStringList kGroups = {"temperature", "tension_courant", "hydrophones"};
+static QString groupLabel(const QString& g) { return g == "temperature" ? "Température" : g == "tension_courant" ? "Tension / courant" : "Hydrophones (6 voies)"; }
+static const QStringList kModes = {"Manuel (REC)", "Événement", "Voie"};
+static const QStringList kEvents = {"Démarrage de la lecture", "Début de scénario", "Fin de scénario"};
+static const QStringList kEdges = {"Montant", "Descendant", "Les deux"};   // v62 : « Les deux » ajoute (anciennes configurations inchangees)
+
+BenchPage::BenchPage(QWidget* parent) : Ui::ConfigPage(parent)
+{
+    m_lay->addWidget(Ui::pageTitle("Banc et opérateur"));
+    m_lay->addWidget(Ui::hint("Identité de la configuration, nombre d’équipements et paramètres d’acquisition communs. Les sous-menus des amplis et des hydrophones apparaissent dans l’arbre dès qu’ils sont créés."));
+    m_name = new QLineEdit("Nouvelle configuration"); m_opName = new QLineEdit; m_opFirst = new QLineEdit;
+    m_lay->addWidget(Ui::formGroup("Configuration et opérateur", "", {{"Nom de la configuration", m_name}, {"Nom de l’opérateur", m_opName}, {"Prénom de l’opérateur", m_opFirst}}, 3));
+    m_nAmp = new QSpinBox; m_nAmp->setRange(0, 8); m_nHyd = new QSpinBox; m_nHyd->setRange(0, 6);
+    m_lay->addWidget(Ui::formGroup("Équipements", "Réduire un nombre retire les équipements en fin de liste mais mémorise leurs réglages tant que la fenêtre reste ouverte.",
+        {{"Nombre d’amplificateurs (0 à 8)", m_nAmp}, {"Nombre d’hydrophones (0 à 6)", m_nHyd}}, 2));
+    m_summary = new QLabel; m_summary->setWordWrap(true); m_summary->setStyleSheet("color:#00d4ff;"); m_lay->addWidget(m_summary);
+
+    // Acquisition
+    auto* ag = new QGroupBox("Acquisition des données"); auto* al = new QGridLayout(ag);
+    al->addWidget(Ui::hint("Fréquences d’échantillonnage demandées par groupe de voies. Vide = non renseigné. Taille = ⌈Fe × durée⌉ échantillons par voie. Configuration uniquement : le raccordement à l’acquisition NI se fait ailleurs."), 0, 0, 1, 3);
+    int c = 0;
+    for (const auto& g : kGroups) {
+        al->addWidget(Ui::fieldLabel(groupLabel(g) + " — Fe (Hz)"), 1, c);
+        auto* e = new QLineEdit; m_fe[g] = e; al->addWidget(e, 2, c);
+        auto* l = new QLabel; l->setStyleSheet("color:#8b949e;font-size:12px;"); m_size[g] = l; al->addWidget(l, 3, c);
+        connect(e, &QLineEdit::textEdited, this, [this]() { updateSizes(); emit modified(); });
+        ++c;
+    }
+    m_duration = new QLineEdit; m_dir = new QLineEdit; auto* browse = new QPushButton("Parcourir…");
+    m_durLabel = Ui::fieldLabel("Durée par enregistrement (s)"); al->addWidget(m_durLabel, 4, 0); al->addWidget(m_duration, 5, 0);
+    m_durLabel->hide(); m_duration->hide();                       // v62 : la duree se regle dans le menu SAVE-TRIG de la Supervision
+    al->addWidget(Ui::fieldLabel("Dossier des données"), 4, 1, 1, 2);
+    auto* dr = new QHBoxLayout; dr->addWidget(m_dir, 1); dr->addWidget(browse); al->addLayout(dr, 5, 1, 1, 2);
+    for (int i = 0; i < 3; ++i) al->setColumnStretch(i, 1);
+    m_lay->addWidget(ag);
+    connect(m_duration, &QLineEdit::textEdited, this, [this]() { updateSizes(); emit modified(); });
+    connect(m_dir, &QLineEdit::textEdited, this, [this]() { emit modified(); });
+    connect(browse, &QPushButton::clicked, this, &BenchPage::chooseFolder);
+
+    // Trigger
+    m_mode = new QComboBox; m_mode->addItems(kModes); m_event = new QComboBox; m_event->addItems(kEvents);
+    m_chan = new QComboBox; m_edge = new QComboBox; m_edge->addItems(kEdges); m_threshold = new QLineEdit("0");
+    m_chanInfo = new QLabel; m_chanInfo->setWordWrap(true); m_chanInfo->setStyleSheet("color:#8b949e;font-size:12px;");
+    auto* tg = Ui::formGroup("Déclenchement (trigger)", "", {{"Déclenchement", m_mode}, {"Événement", m_event}, {"Voie source", m_chan}, {"Franchissement du seuil", m_edge}, {"Seuil (°C : température ; V : autres voies)", m_threshold}}, 3);
+    static_cast<QGridLayout*>(tg->layout())->addWidget(m_chanInfo, 20, 0, 1, 3);
+    m_lay->addWidget(tg);
+    tg->hide();                                                   // v62 : le declenchement se regle dans le menu SAVE-TRIG de la Supervision
+    m_hyst = new QLineEdit("0", this); m_hyst->hide();            // v62 : seuil de rearmement (hysteresis), garde dans la configuration
+    for (QComboBox* b : {m_mode, m_event, m_chan, m_edge}) connect(b, &QComboBox::activated, this, [this]() { updateTrigger(); emit modified(); });
+    connect(m_threshold, &QLineEdit::textEdited, this, [this]() { emit modified(); });
+
+    // Catalogue
+    m_db = new QLineEdit; auto* pick = new QPushButton("Parcourir…"); auto* reload = new QPushButton("Recharger"); reload->setProperty("cssClass", "primary");
+    m_catStatus = new QLabel; m_catStatus->setWordWrap(true);
+    auto* dg = new QGroupBox("Catalogue du matériel (Test.db)"); auto* dl = new QVBoxLayout(dg);
+    dl->addWidget(Ui::hint("Sondes, hydrophones, émetteurs et calibrations de cuve sont lus dans cette base. Pour ajouter ou modifier du matériel "
+                           "(atténuations, calibres de pince, hydrophones…), utilisez « Gérer la base… » : une copie Test.db.bak est faite avant chaque écriture."));
+    auto* manage = new QPushButton("Gérer la base…"); manage->setToolTip("Ouvrir la page « Gestion de la base » : fiches du matériel de Test.db");
+    auto* dr2 = new QHBoxLayout; dr2->addWidget(m_db, 1); dr2->addWidget(pick); dr2->addWidget(reload); dr2->addWidget(manage); dl->addLayout(dr2); dl->addWidget(m_catStatus);
+    connect(manage, &QPushButton::clicked, this, &BenchPage::manageDbRequested);
+    m_lay->addWidget(dg); m_lay->addStretch();
+    connect(pick, &QPushButton::clicked, this, &BenchPage::chooseDb);
+    connect(reload, &QPushButton::clicked, this, [this]() { emit catalogPathChosen(m_db->text().trimmed()); });
+    connect(m_db, &QLineEdit::editingFinished, this, [this]() { emit catalogPathChosen(m_db->text().trimmed()); });
+    connect(m_nAmp, qOverload<int>(&QSpinBox::valueChanged), this, [this]() { if (!m_busy) { emit countsChanged(); emit modified(); } });
+    connect(m_nHyd, qOverload<int>(&QSpinBox::valueChanged), this, [this]() { if (!m_busy) { emit countsChanged(); emit modified(); } });
+    connect(m_name, &QLineEdit::textEdited, this, [this]() { emit modified(); });
+    connect(m_opName, &QLineEdit::textEdited, this, [this]() { emit modified(); });
+    connect(m_opFirst, &QLineEdit::textEdited, this, [this]() { emit modified(); });
+    updateSizes(); updateTrigger();
+}
+int BenchPage::ampCount() const { return m_nAmp->value(); }
+int BenchPage::hydroCount() const { return m_nHyd->value(); }
+void BenchPage::setCounts(int a, int h) { m_busy = true; m_nAmp->setValue(a); m_nHyd->setValue(h); m_busy = false; }
+QString BenchPage::name() const { return m_name->text().trimmed(); }
+QString BenchPage::operatorName() const { return (m_opFirst->text().trimmed() + " " + m_opName->text().trimmed()).trimmed(); }
+QString BenchPage::operatorLastName() const { return m_opName->text().trimmed(); }
+QString BenchPage::operatorFirstName() const { return m_opFirst->text().trimmed(); }
+double BenchPage::acquisitionHz(const QString& g) const { double v = 0; return m_fe.contains(g) && num(m_fe[g]->text(), &v) && v > 0 ? v : 0; }
+RecordConfig BenchPage::recordConfig() const
+{
+    RecordConfig r; double d = 0;
+    if (num(m_duration->text(), &d) && d > 0) r.durationS = d;
+    r.dir = m_dir->text().trimmed();
+    r.mode = qMax(0, kModes.indexOf(m_mode->currentText())); r.event = qMax(0, kEvents.indexOf(m_event->currentText()));
+    r.chan = m_chan->currentText();
+    r.edge = qMax(0, kEdges.indexOf(m_edge->currentText())); r.rising = r.edge == 0;   // v62
+    num(m_threshold->text(), &r.threshold);
+    double h = 0; if (num(m_hyst->text(), &h) && h > 0) r.hysteresis = h;
+    return r;
+}
+// v62 : reglages du menu SAVE-TRIG (Supervision) ; enregistres avec la configuration
+void BenchPage::setRecordConfig(const RecordConfig& r)
+{
+    m_busy = true;
+    Ui::setComboValue(m_mode, kModes.value(r.mode, kModes[2]));
+    Ui::setComboValue(m_event, kEvents.value(r.event, kEvents[0]));
+    if (!r.chan.isEmpty()) Ui::setComboValue(m_chan, r.chan);
+    Ui::setComboValue(m_edge, kEdges.value(r.edge, kEdges[0]));
+    m_threshold->setText(QString::number(r.threshold, 'g', 10));
+    m_hyst->setText(QString::number(r.hysteresis, 'g', 10));
+    m_duration->setText(r.durationS > 0 ? QString::number(r.durationS, 'g', 10) : QString());
+    m_busy = false; updateSizes(); updateTrigger();
+    emit modified();
+}
+QString BenchPage::dbPath() const { return m_db->text().trimmed(); }
+void BenchPage::setDbPath(const QString& p) { m_db->setText(p); }
+void BenchPage::setCatalogStatus(bool ok, const QString& t) { m_catStatus->setStyleSheet(ok ? "color:#00e676;" : "color:#ff4444;"); m_catStatus->setText(t); }
+void BenchPage::setChannelSummary(const QString& t) { m_summary->setText(t); }
+void BenchPage::setTriggerChannels(const QStringList& ch)
+{
+    m_channels = ch; const QString cur = m_chan->currentText();
+    Ui::setComboItems(m_chan, ch, false); if (ch.contains(cur)) Ui::setComboValue(m_chan, cur);
+    updateTrigger();
+}
+void BenchPage::chooseFolder() { const QString d = QFileDialog::getExistingDirectory(this, "Dossier d’enregistrement des données", m_dir->text()); if (!d.isEmpty()) { m_dir->setText(d); emit modified(); } }
+void BenchPage::chooseDb() { const QString f = QFileDialog::getOpenFileName(this, "Catalogue Test.db", m_db->text(), "Base SQLite (*.db *.sqlite *.sqlite3);;Tous les fichiers (*)"); if (!f.isEmpty()) { m_db->setText(f); emit catalogPathChosen(f); } }
+
+void BenchPage::updateSizes()
+{
+    double d = 0; const bool dOk = m_duration->text().trimmed().isEmpty() || (num(m_duration->text(), &d) && d > 0);
+    for (const auto& g : kGroups) {
+        double fe = 0; const QString t = m_fe[g]->text().trimmed();
+        if (t.isEmpty() || m_duration->text().trimmed().isEmpty()) m_size[g]->setText("— échantillons / voie");
+        else if (!dOk || !num(t, &fe) || fe <= 0) m_size[g]->setText("Fe / durée à vérifier");
+        else m_size[g]->setText(QString("%1 éch. / voie").arg(QLocale(QLocale::French).toString(qulonglong(std::ceil(fe * d)))));
+    }
+}
+void BenchPage::updateTrigger()
+{
+    const QString m = m_mode->currentText();
+    m_event->setEnabled(m == "Événement");
+    m_chan->setEnabled(m == "Voie"); m_edge->setEnabled(m == "Voie"); m_threshold->setEnabled(m == "Voie");
+    m_chanInfo->setText(m_channels.isEmpty() ? "Aucune voie configurée : affectez une voie dans les réglages des équipements."
+                                              : "Seules les voies configurées et actives sont proposées.");
+}
+
+QJsonObject BenchPage::toJson() const
+{
+    QJsonObject fe; for (const auto& g : kGroups) { double v; fe[g] = (num(m_fe[g]->text(), &v) ? QJsonValue(v) : QJsonValue()); }
+    QJsonObject rec; double d; rec["duree_s"] = num(m_duration->text(), &d) ? QJsonValue(d) : QJsonValue(); rec["dossier"] = m_dir->text();
+    QJsonObject tr{{"mode", m_mode->currentText()}};
+    if (m_mode->currentText() == "Événement") tr["evenement"] = m_event->currentText();
+    if (m_mode->currentText() == "Voie") { tr["voie"] = m_chan->currentText(); tr["front"] = m_edge->currentText(); tr["seuil"] = m_threshold->text(); tr["hysteresis"] = m_hyst->text(); }
+    rec["trigger"] = tr;
+    return {{"nom", m_name->text()}, {"operateur", QJsonObject{{"nom", m_opName->text()}, {"prenom", m_opFirst->text()}}},
+            {"frequences_acquisition_hz", fe}, {"enregistrement", rec}, {"nombre_amplis", m_nAmp->value()}, {"nombre_hydros", m_nHyd->value()}};
+}
+void BenchPage::fromJson(const QJsonObject& o)
+{
+    m_busy = true;
+    m_name->setText(o.value("nom").toString("Nouvelle configuration"));
+    const QJsonObject op = o.value("operateur").toObject(); m_opName->setText(op.value("nom").toString()); m_opFirst->setText(op.value("prenom").toString());
+    m_nAmp->setValue(qBound(0, o.value("nombre_amplis").toInt(0), 8)); m_nHyd->setValue(qBound(0, o.value("nombre_hydros").toInt(0), 6));
+    const QJsonObject fe = o.value("frequences_acquisition_hz").toObject();
+    for (const auto& g : kGroups) { const QJsonValue v = fe.value(g); m_fe[g]->setText(v.isNull() || v.isUndefined() ? QString() : (v.isString() ? v.toString() : QString::number(v.toDouble(), 'g', 12))); }
+    const QJsonObject rec = o.value("enregistrement").toObject(); const QJsonValue du = rec.value("duree_s");
+    m_duration->setText(du.isNull() || du.isUndefined() ? QString() : (du.isString() ? du.toString() : QString::number(du.toDouble(), 'g', 12)));
+    m_dir->setText(rec.value("dossier").toString());
+    const QJsonObject tr = rec.value("trigger").toObject();
+    Ui::setComboValue(m_mode, tr.value("mode").toString(kModes[0])); Ui::setComboValue(m_event, tr.value("evenement").toString(kEvents[0]));
+    Ui::setComboValue(m_edge, tr.value("front").toString(kEdges[0])); m_threshold->setText(tr.value("seuil").toString("0"));
+    m_hyst->setText(tr.value("hysteresis").toString("0"));             // v62
+    const QString ch = tr.value("voie").toString(); if (!ch.isEmpty()) Ui::setComboValue(m_chan, ch);
+    m_busy = false; updateSizes(); updateTrigger();
+}
+QString BenchPage::validate() const
+{
+    if (name().isEmpty()) return "Banc : donnez un nom à la configuration.";
+    for (const auto& g : kGroups) { const QString t = m_fe[g]->text().trimmed(); double v; if (!t.isEmpty() && (!num(t, &v) || v <= 0)) return QString("Banc : %1 — la fréquence d’acquisition doit être un nombre strictement positif (Hz).").arg(groupLabel(g)); }
+    // v62 : duree et declenchement se reglent et se verifient dans le menu SAVE-TRIG de la Supervision (champs masques ici)
+    return QString();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// FICHIER : src/ConfigWindow.cpp
+////////////////////////////////////////////////////////////////////////////////
+
+#include <QScrollArea>
+#include <QDialogButtonBox>
+#include <QDialog>
+#include "ConfigWindow.h"
+#include "ScenarioPages.h"
+#include <cmath>
+#include "MliSim.h"
+#include "BenchPage.h"
+#include "ProbePages.h"
+#include "MliPages.h"
+#include "HydroPages.h"
+#include "AnalogPages.h"
+#include "TransfoPage.h"
+#include "ToolsWidget.h"
+#include "StyleManager.h"
+#include <QTreeWidget>
+#include <QStackedWidget>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QFrame>
+#include <QMenuBar>
+#include <QAction>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QJsonDocument>
+#include <QKeySequence>
+#include <QJsonArray>
+#include <QSet>
+#include <QHeaderView>
+#include <QCheckBox>
+#include "DbManagerPage.h"
+#include <QSettings>
+
+namespace {
+const QStringList kTriggerOrder = [] { QStringList l; for (int i = 1; i <= 16; ++i) l << QString("CH%1").arg(i);
+    for (int i = 0; i < 32; ++i) l << QString("Température/ai%1").arg(i); for (int i = 0; i < 6; ++i) l << QString("Enregistreur/ai%1").arg(i); return l; }();
+const QColor kErr("#ff6b6b"), kOk("#e6edf3"), kSec("#00d4ff");
+bool num(const QString& s, double* v) { QString t = s; t.replace(',', '.'); bool ok = false; const double x = t.trimmed().toDouble(&ok); if (v) *v = x; return ok; }
+}
+
+// Page « section » : titre, description, boutons vers les sous-menus.
+class SectionPage : public Ui::ConfigPage {
+public:
+    SectionPage(const QString& title, const QString& text, const QList<QPair<QString, std::function<void()>>>& links) {
+        m_lay->addWidget(Ui::pageTitle(title)); if (!text.isEmpty()) m_lay->addWidget(Ui::hint(text));
+        for (const auto& l : links) {
+            auto* b = new QPushButton("›  " + l.first); b->setProperty("cssClass", "primary"); b->setMinimumHeight(34); b->setStyleSheet("text-align:left;padding-left:14px;");
+            QObject::connect(b, &QPushButton::clicked, b, l.second); m_lay->addWidget(b);
+        }
+        m_lay->addStretch();
+    }
+};
+
+ConfigWindow::ConfigWindow(QWidget* parent) : QMainWindow(parent)
+{
+    setWindowTitle("ACOUSTIMETER v61 — Configuration du banc");   // v56 : version visible pour verifier le build
+    setMinimumSize(1000, 680); resize(1280, 820);
+    m_scen = new ScenarioModel(this);
+    m_validationTimer.setSingleShot(true); m_validationTimer.setInterval(350);
+    connect(&m_validationTimer, &QTimer::timeout, this, [this]() { validateAll(true); });
+    buildUi();
+    // Catalogue : chemin memorise, sinon a cote de l'exe
+    const QString dbp = Catalog::defaultPath();
+    m_bench->setDbPath(dbp);
+    loadCatalog(dbp, true);
+    connect(&m_reg, &ChannelRegistry::changed, this, [this]() { updateSummary(); scheduleValidation(); });
+    syncEquipment();
+    updateSummary();
+}
+
+ConfigWindow::~ConfigWindow() = default;
+
+// ------------------------------------------------------------------------------------ construction
+void ConfigWindow::buildUi()
+{
+    auto* mf = menuBar()->addMenu("Base de données");
+    auto* aNew = mf->addAction("Nouvelle configuration"); aNew->setShortcut(QKeySequence::New);
+    connect(aNew, &QAction::triggered, this, &ConfigWindow::newConfiguration);
+    mf->addSeparator();
+    auto* aSave = mf->addAction("Enregistrer la configuration…"); aSave->setShortcut(QKeySequence::Save);
+    connect(aSave, &QAction::triggered, this, &ConfigWindow::saveToDb);
+    connect(mf->addAction("Charger une configuration…"), &QAction::triggered, this, &ConfigWindow::loadFromDb);
+    mf->addSeparator();
+    connect(mf->addAction("Supprimer une configuration…"), &QAction::triggered, this, &ConfigWindow::deleteFromDb);
+
+    // v47 : les anciens « Outils » (mapping des cartes NI, parametres Sv) passent dans une boite de dialogue
+    auto* mr = menuBar()->addMenu("Réglages");
+    connect(mr->addAction("Mapping matériel et paramètres Sv…"), &QAction::triggered, this, [this]() {
+        if (!m_toolsDlg) {
+            m_toolsDlg = new QDialog(this); m_toolsDlg->setWindowTitle("Mapping matériel et paramètres Sv"); m_toolsDlg->resize(620, 640);
+            auto* l = new QVBoxLayout(m_toolsDlg);
+            auto* sc = new QScrollArea; sc->setWidgetResizable(true); sc->setWidget(m_tools); l->addWidget(sc, 1);
+            auto* bb = new QDialogButtonBox(QDialogButtonBox::Close); connect(bb, &QDialogButtonBox::rejected, m_toolsDlg, &QDialog::hide); l->addWidget(bb);
+        }
+        m_toolsDlg->show(); m_toolsDlg->raise(); m_toolsDlg->activateWindow();
+    });
+
+    auto* central = new QWidget(this); central->setAutoFillBackground(true); central->setObjectName("centralWidget"); setCentralWidget(central);
+    auto* root = new QHBoxLayout(central); root->setSpacing(0); root->setContentsMargins(0, 0, 0, 0);
+
+    // --- panneau gauche : arbre + VALIDER
+    auto* left = new QWidget; left->setObjectName("panelFrame"); left->setAttribute(Qt::WA_StyledBackground, true); left->setFixedWidth(300);
+    left->setStyleSheet("QWidget#panelFrame{background:#161b22;border-right:1px solid #30363d;}");
+    auto* ll = new QVBoxLayout(left); ll->setContentsMargins(10, 12, 10, 12); ll->setSpacing(10);
+    auto* t = new QLabel("CONFIGURATION"); t->setStyleSheet("font-size:13px;color:#8b949e;font-weight:bold;"); ll->addWidget(t);
+    m_tree = new QTreeWidget; m_tree->setHeaderHidden(true); m_tree->setIndentation(16); m_tree->setUniformRowHeights(true);
+    m_tree->setStyleSheet("QTreeWidget{background:#0d1117;border:1px solid #30363d;font-size:13px;outline:0;}"
+                          "QTreeWidget::item{padding:5px 2px;}QTreeWidget::item:selected{background:#001a2e;color:#00d4ff;}QTreeWidget::item:hover{background:#1f2937;}");
+    ll->addWidget(m_tree, 1);
+    auto* val = new QPushButton("▶  VALIDER"); val->setProperty("cssClass", "connect"); val->setMinimumHeight(36); ll->addWidget(val);
+    // v41 : enregistrer aussi dans la base a chaque validation (evite Ctrl+S) ; choix memorise
+    m_saveOnValidate = new QCheckBox("Enregistrer aussi dans la base");
+    m_saveOnValidate->setToolTip("Coché : VALIDER enregistre aussi la configuration dans Test.db (remplace celle du même nom), comme Ctrl+S");
+    m_saveOnValidate->setChecked(QSettings().value("config/saveOnValidate", true).toBool());
+    connect(m_saveOnValidate, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("config/saveOnValidate", on); });
+    ll->addWidget(m_saveOnValidate);
+    auto* note = new QLabel("VALIDER contrôle toute la configuration puis l’applique au matériel. Les pages en rouge dans l’arbre contiennent une erreur.");
+    note->setWordWrap(true); note->setStyleSheet("font-size:11px;color:#6e7681;"); ll->addWidget(note);
+    root->addWidget(left);
+    connect(val, &QPushButton::clicked, this, &ConfigWindow::onValidate);
+
+    // --- zone droite : fil d'Ariane, pages, navigation
+    auto* right = new QWidget; auto* rl = new QVBoxLayout(right); rl->setContentsMargins(0, 0, 0, 0); rl->setSpacing(0);
+    m_crumb = new QLabel; m_crumb->setStyleSheet("background:#161b22;border-bottom:1px solid #30363d;color:#8b949e;font-size:12px;padding:8px 18px;"); rl->addWidget(m_crumb);
+    m_stack = new QStackedWidget; rl->addWidget(m_stack, 1);
+    auto* bar = new QWidget; bar->setStyleSheet("background:#161b22;border-top:1px solid #30363d;");
+    auto* bl = new QHBoxLayout(bar); bl->setContentsMargins(14, 8, 14, 8);
+    m_prev = new QPushButton("◀  Précédent"); m_next = new QPushButton("Suivant  ▶"); m_next->setProperty("cssClass", "primary");
+    m_status = new QLabel; m_status->setWordWrap(true); m_status->setStyleSheet("color:#8b949e;font-size:12px;");
+    bl->addWidget(m_prev); bl->addWidget(m_status, 1); bl->addWidget(m_next); rl->addWidget(bar);
+    root->addWidget(right, 1);
+    connect(m_prev, &QPushButton::clicked, this, &ConfigWindow::goPrevious);
+    connect(m_next, &QPushButton::clicked, this, &ConfigWindow::goNext);
+    connect(m_tree, &QTreeWidget::currentItemChanged, this, [this]() { onTreeSelection(); });
+
+    // --- pages fixes
+    m_bench = new BenchPage; m_tools = new ToolsWidget;
+    connect(m_bench, &Ui::ConfigPage::modified, this, [this]() { scheduleValidation(); });
+    connect(m_bench, &BenchPage::countsChanged, this, [this]() { syncEquipment(); });
+    connect(m_bench, &BenchPage::catalogPathChosen, this, [this](const QString& p) { loadCatalog(p, false); });
+    connect(m_tools, &ToolsWidget::saveConfigRequested, this, &ConfigWindow::saveToDb);
+    connect(m_tools, &ToolsWidget::loadConfigRequested, this, &ConfigWindow::loadFromDb);
+    connect(m_tools, &ToolsWidget::deleteConfigRequested, this, &ConfigWindow::deleteFromDb);
+    connect(m_tools, &ToolsWidget::hardwareMappingChanged, this, &ConfigWindow::hardwareMappingChanged);
+    buildTree();
+}
+
+QTreeWidgetItem* ConfigWindow::addItem(QTreeWidgetItem* parent, const QString& text, QWidget* page, int index)
+{
+    auto* it = new QTreeWidgetItem; it->setText(0, text);
+    if (!parent) m_tree->addTopLevelItem(it); else if (index >= 0) parent->insertChild(index, it); else parent->addChild(it);
+    m_stack->addWidget(page); m_pageOf[it] = page; m_itemOf[page] = it;
+    return it;
+}
+
+void ConfigWindow::gotoItem(QTreeWidgetItem* it) { if (!it) return; for (auto* p = it->parent(); p; p = p->parent()) p->setExpanded(true); m_tree->setCurrentItem(it); }
+void ConfigWindow::showPage(QWidget* page) { gotoItem(m_itemOf.value(page)); }
+
+QWidget* ConfigWindow::makeSection(const QString& title, const QString& text, const QList<QPair<QString, QTreeWidgetItem*>>& links)
+{
+    QList<QPair<QString, std::function<void()>>> l;
+    for (const auto& k : links) { QTreeWidgetItem* target = k.second; l.append({k.first, [this, target]() { gotoItem(target); }}); }
+    return new SectionPage(title, text, l);
+}
+
+void ConfigWindow::buildTree()
+{
+    m_benchItem = addItem(nullptr, "Banc et opérateur", m_bench);
+    // v45 : gestion guidee des catalogues de Test.db (equivalent « Outils > Mon parc » de l'IHM Python)
+    m_dbMgr = new DbManagerPage([this]() { return m_bench->dbPath(); });
+    connect(m_dbMgr, &DbManagerPage::catalogChanged, this, [this]() { loadCatalog(m_bench->dbPath(), true); scheduleValidation(); });
+    // v59 : « Gestion de la base » n'est plus dans l'arborescence : elle s'ouvre depuis la Supervision (bouton BASE)
+    m_benchItem->setExpanded(true);                                   // v46 : visible sans deplier
+    connect(m_bench, &BenchPage::manageDbRequested, this, &ConfigWindow::dbManagerRequested);
+    connect(m_bench, &BenchPage::catalogPathChosen, m_dbMgr, [this]() { m_dbMgr->reload(); });
+    // La section des equipements est creee d'abord vide ; ses liens sont regeneres a chaque synchronisation.
+    m_equipItem = addItem(nullptr, "Réglages des équipements", new SectionPage("Réglages des équipements", "", {}));
+    // v48 : scenarios (portage de l'editeur Python) : E/S 6528, alimentations USB, sequences
+    m_scen->ampNames = [this]() { return ampNames(); };
+    m_scenIo = new ScenarioIoPage(m_scen); m_scenPsu = new ScenarioPsuPage(m_scen); m_scenSeq = new ScenarioSeqPage(m_scen);
+    for (Ui::ConfigPage* p : {static_cast<Ui::ConfigPage*>(m_scenIo), static_cast<Ui::ConfigPage*>(m_scenPsu), static_cast<Ui::ConfigPage*>(m_scenSeq)})
+        connect(p, &Ui::ConfigPage::modified, this, [this]() { scheduleValidation(); });
+    auto* scen = new SectionPage("Scénarios", "Automatisation du banc : déclarez les entrées/sorties du 6528 et les alimentations USB, puis écrivez les séquences d’étapes. "
+                                 "Le format est identique à celui de l’IHM Python.", {});
+    m_scenItem = addItem(nullptr, "Scénarios", scen);
+    QTreeWidgetItem* ioIt = addItem(m_scenItem, "E/S du 6528", m_scenIo);
+    QTreeWidgetItem* psuIt = addItem(m_scenItem, "Alimentations USB", m_scenPsu);
+    QTreeWidgetItem* seqIt = addItem(m_scenItem, "Séquences", m_scenSeq);
+    m_stack->removeWidget(scen); m_pageOf.remove(m_scenItem); m_itemOf.remove(scen); scen->deleteLater();
+    QWidget* scen2 = makeSection("Scénarios", "Automatisation du banc : déclarez les entrées/sorties du 6528 et les alimentations USB, puis écrivez les séquences d’étapes. "
+                                 "Le format est identique à celui de l’IHM Python.", {{"E/S du 6528", ioIt}, {"Alimentations USB", psuIt}, {"Séquences", seqIt}});
+    m_stack->addWidget(scen2); m_pageOf[m_scenItem] = scen2; m_itemOf[scen2] = m_scenItem;
+    // v47 : « Outils » retire de l'arborescence ; mapping materiel et parametres Sv -> menu Réglages
+    m_tree->expandItem(m_equipItem);
+    m_tree->setCurrentItem(m_benchItem);
+}
+
+QStringList ConfigWindow::ampNames() const { QStringList l; for (int i = 1; i <= m_amps.size(); ++i) l << QString("Ampli %1").arg(i); return l; }
+
+// ------------------------------------------------------------------------------------ equipements
+static void setBranchHidden(QTreeWidgetItem* it, bool hide) { if (!it) return; it->setHidden(hide); for (int k = 0; k < it->childCount(); ++k) setBranchHidden(it->child(k), hide); }
+
+void ConfigWindow::createAmp(int n)
+{
+    AmpUi u; u.mli = new MliModel(this); u.ana = new AnalogModel(this);
+    u.item = nullptr;
+    u.volt = new ProbePage(ProbeCard::Voltage, n, &m_cat, &m_reg);
+    u.curr = new ProbePage(ProbeCard::Current, n, &m_cat, &m_reg);
+    u.temp = new ProbePage(ProbeCard::Temperature, n, &m_cat, &m_reg);
+#ifdef ACOUSTIMETER_TRANSFO_ANALYSIS
+    u.transfo = new TransfoPage(n, u.volt, u.curr);
+#endif
+    u.wav = new MliWavPage(n, u.mli); u.filter = new MliFilterPage(n, u.mli); u.cfg = new MliAmpPage(n, u.mli); u.voices = new MliVoicesPage(n, u.mli, &m_reg);
+    u.awav = new MliWavPage(n, u.ana->src, nullptr, "Génération analogique"); u.afilter = new MliFilterPage(n, u.ana->src, nullptr, "Génération analogique");
+    u.avoice = new AnalogVoicePage(n, u.ana, &m_reg); u.alive = new AnalogLivePage(n, u.ana);
+    u.cls = new AmpClassPage(n);
+    // restauration d'un etat memorise
+    const QJsonObject st = m_ampStash.take(n);
+    QString cls;
+    if (!st.isEmpty()) {
+        if (st.contains("MLI")) u.mli->fromJson(st["MLI"].toObject());
+        if (st.contains("Analogique")) u.ana->fromJson(st["Analogique"].toObject());
+        u.volt->fromJson(st["Tension"].toObject()); u.curr->fromJson(st["Courant"].toObject()); u.temp->fromJson(st["Température"].toObject());
+        if (st.contains("Analyse_transfo")) { if (u.transfo) u.transfo->fromJson(st["Analyse_transfo"].toObject());
+                                               else u.transfoRaw = st["Analyse_transfo"].toObject(); }   // analyse desactivee : reglages conserves tels quels
+        cls = st.contains("classe") ? st["classe"].toString() : QString(kClassD);      // classe absente : Classe D, comme dans la base
+        u.wav->refresh(); u.filter->refresh(); u.cfg->refresh(); u.voices->refresh(); u.awav->refresh(); u.afilter->refresh(); u.avoice->refresh(); u.alive->refresh();
+    }
+    u.cls->setValue(cls);
+    for (Ui::ConfigPage* p : QList<Ui::ConfigPage*>{u.wav, u.filter, u.cfg, u.voices, u.awav, u.afilter, u.avoice, u.alive, u.cls, u.volt, u.curr, u.temp, u.transfo})
+        if (p) connect(p, &Ui::ConfigPage::modified, this, [this]() { scheduleValidation(); });
+    // les roles de l'analyse transformateur suivent les sondes de tension / courant (nom, voie, activation)
+    if (TransfoPage* tp = u.transfo) for (ProbePage* pp : {u.volt, u.curr}) connect(pp, &Ui::ConfigPage::modified, tp, [tp]() { tp->refresh(); });
+    connect(u.cls, &AmpClassPage::classChanged, this, [this, n](const QString&) { applyAmpClass(n - 1, true); });
+    connect(u.alive, &AnalogLivePage::transport, this, [this, n](const QString& a) { emit analogTransportRequested(n, a); });
+    connect(u.alive, &AnalogLivePage::outputRequested, this, [this, n](const QVector<float>& x, double fs, const QString& v, bool hz, double pk, bool b) { emit analogOutputRequested(n, x, fs, v, hz, pk, b); });
+    connect(u.alive, &AnalogLivePage::outputPeakChanged, this, [this, n](double pk) { emit analogOutputPeakChanged(n, pk); });
+    connect(u.alive, &AnalogLivePage::outputStopRequested, this, [this](const QString& w) { emit analogOutputStopRequested(w); });
+    connect(u.voices, &MliVoicesPage::generateRequested, this, [this, n]() { requestGeneration(n - 1); });
+    connect(u.voices, &MliVoicesPage::linesRequested, this, [this, n](const QVector<quint32>& w, double c, bool b) { emit linesEmissionRequested(n, w, c, b); });
+    connect(u.voices, &MliVoicesPage::linesStopRequested, this, [this](const QString& w) { emit linesStopRequested(w); });
+    connect(u.voices, &MliVoicesPage::emissionToggled, this, [this, n](bool on) { emit ampVoieToggled(n, on); });
+
+    const QString name = QString("Ampli %1").arg(n);
+    u.section = new SectionPage(name, "", {});            // liens remplaces ci-dessous
+    u.item = addItem(m_equipItem, name, u.section, n - 1);
+    u.clsItem = addItem(u.item, "Classe de l’ampli", u.cls);
+    u.mliSection = new SectionPage(name + " › MLI", "", {});
+    u.mliItem = addItem(u.item, "MLI", u.mliSection);
+    auto* i1 = addItem(u.mliItem, "1 · Charger le WAV", u.wav);
+    auto* i2 = addItem(u.mliItem, "2 · Filtre", u.filter);
+    auto* i3 = addItem(u.mliItem, "3 · Configuration ampli", u.cfg);
+    auto* i4 = addItem(u.mliItem, "4 · MLI et voies", u.voices);
+    u.anaSection = new SectionPage(name + " › Génération analogique", "", {});
+    u.anaItem = addItem(u.item, "Génération analogique", u.anaSection);
+    auto* a1 = addItem(u.anaItem, "1 · Charger le WAV", u.awav);
+    auto* a2 = addItem(u.anaItem, "2 · Filtre", u.afilter);
+    auto* a3 = addItem(u.anaItem, "3 · Voie et amplitude", u.avoice);
+    auto* a4 = addItem(u.anaItem, "4 · Live", u.alive);
+    addItem(u.item, "Sondes de tension", u.volt);
+    addItem(u.item, "Sondes de courant", u.curr);
+    addItem(u.item, "Sondes de température", u.temp);
+    if (u.transfo) addItem(u.item, "Analyse transformateur", u.transfo);
+    auto replace = [&](QWidget*& old, QTreeWidgetItem* item, QWidget* neu) { m_stack->removeWidget(old); old->deleteLater(); m_stack->addWidget(neu); m_pageOf[item] = neu; m_itemOf.remove(old); m_itemOf[neu] = item; old = neu; };
+    replace(u.mliSection, u.mliItem, makeSection(name + " › MLI", "Classe D : génération des commandes MLI de l’ampli en quatre étapes.",
+        {{"1 · Charger le WAV", i1}, {"2 · Filtre", i2}, {"3 · Configuration ampli", i3}, {"4 · MLI et voies", i4}}));
+    replace(u.anaSection, u.anaItem, makeSection(name + " › Génération analogique", "Classe AB : préparation du signal pour le générateur PXIe-5413 en quatre étapes.",
+        {{"1 · Charger le WAV", a1}, {"2 · Filtre", a2}, {"3 · Voie et amplitude", a3}, {"4 · Live", a4}}));
+    m_amps.insert(n - 1, u);
+    applyAmpClass(n - 1, false);
+}
+
+QList<Ui::ConfigPage*> ConfigWindow::activePages(const AmpUi& a) const
+{
+    QList<Ui::ConfigPage*> l{a.cls};
+    const QString c = a.cls->value();
+    if (c == kClassD) l << a.wav << a.filter << a.cfg << a.voices;
+    else if (c == kClassAB) l << a.awav << a.afilter << a.avoice << a.alive;
+    l << a.volt << a.curr << a.temp; if (a.transfo) l << a.transfo;
+    return l;
+}
+
+// Affiche le parcours de generation de la classe choisie et masque l'autre (les editeurs gardent leurs reglages en memoire).
+void ConfigWindow::applyAmpClass(int i, bool carryOver)
+{
+    if (i < 0 || i >= m_amps.size()) return;
+    AmpUi& u = m_amps[i]; const int n = i + 1; const QString c = u.cls->value();
+    u.cls->setValue(c);
+    if (carryOver) {                                      // premier passage : le WAV et le filtre sont repris si l'autre parcours est vide
+        if (c == kClassAB && !u.ana->hasSettings() && (!u.mli->wavPath.isEmpty() || u.mli->filter.def.valid())) {
+            u.ana->src->wavPath = u.mli->wavPath; u.ana->src->wav = u.mli->wav; u.ana->src->filter = u.mli->filter; u.ana->src->preview["canal"] = u.mli->preview.value("canal", "1");
+            u.awav->refresh(); u.afilter->refresh(); u.avoice->refresh(); u.alive->refresh();
+        } else if (c == kClassD && u.mli->wavPath.isEmpty() && !u.mli->filter.def.valid() && (!u.ana->src->wavPath.isEmpty() || u.ana->src->filter.def.valid())) {
+            u.mli->wavPath = u.ana->src->wavPath; u.mli->wav = u.ana->src->wav; u.mli->filter = u.ana->src->filter; u.mli->preview["canal"] = u.ana->src->preview.value("canal", "1");
+            u.wav->refresh(); u.filter->refresh(); u.voices->refresh();
+        }
+    }
+    setBranchHidden(u.mliItem, c != kClassD); setBranchHidden(u.anaItem, c != kClassAB);
+    // voies reservees : MLI pour la classe D, sortie analogique pour la classe AB
+    if (c == kClassD) { u.voices->refresh(); } else m_reg.set(QString("A%1/MLI").arg(n), "MLI", {});
+    u.avoice->publish(c == kClassAB);
+    if (c != kClassAB) u.alive->stopPlayback();
+    if (c != kClassD) emit ampVoieToggled(n, false);
+    rebuildAmpSection(i); updateDistanceAvailability(); updateSummary();
+    // si la page affichee appartient au parcours masque, on revient a la page de classe
+    if (auto* cur = m_tree->currentItem()) if (cur->isHidden()) m_tree->setCurrentItem(u.clsItem);
+    scheduleValidation();
+}
+
+void ConfigWindow::rebuildAmpSection(int i)
+{
+    AmpUi& u = m_amps[i]; const QString c = u.cls->value(); const QString name = QString("Ampli %1").arg(i + 1);
+    QList<QPair<QString, QTreeWidgetItem*>> links{{"Classe de l’ampli", u.clsItem}};
+    QString text = "Choisissez d’abord la classe de l’ampli (AB ou D) : la génération n’est pas disponible tant qu’elle n’est pas choisie. Les sondes de mesure restent accessibles.";
+    if (c == kClassD) { links.append({"MLI (classe D)", u.mliItem}); text = "Classe D : génération MLI (numérique, PXIe-6537) et sondes de mesure."; }
+    else if (c == kClassAB) { links.append({"Génération analogique (classe AB)", u.anaItem}); text = "Classe AB : génération analogique (PXIe-5413) et sondes de mesure."; }
+    links.append({{"Sondes de tension", m_itemOf.value(u.volt)}, {"Sondes de courant", m_itemOf.value(u.curr)}, {"Sondes de température", m_itemOf.value(u.temp)}});
+    if (u.transfo) links.append({"Analyse transformateur", m_itemOf.value(u.transfo)});
+    QWidget* old = u.section; QWidget* neu = makeSection(name, text, links);
+    m_stack->removeWidget(old); old->deleteLater(); m_stack->addWidget(neu); m_pageOf[u.item] = neu; m_itemOf.remove(old); m_itemOf[neu] = u.item; u.section = neu;
+    if (m_tree->currentItem() == u.item) m_stack->setCurrentWidget(neu);
+}
+
+void ConfigWindow::updateDistanceAvailability()
+{
+    bool ab = false; for (const auto& a : m_amps) if (a.cls && a.cls->value() == kClassAB) ab = true;
+    for (auto& h : m_hydros) if (h.geo) h.geo->setDistanceAvailable(ab);
+}
+
+void ConfigWindow::destroyAmp(int n)
+{
+    AmpUi& u = m_amps[n - 1];
+    emit ampVoieToggled(n, false);
+    u.alive->stopPlayback();
+    m_ampStash[n] = ampJson(n - 1, true);
+    QList<QWidget*> pages{u.wav, u.filter, u.cfg, u.voices, u.awav, u.afilter, u.avoice, u.alive, u.cls, u.volt, u.curr, u.temp, u.section, u.mliSection, u.anaSection};
+    if (u.transfo) pages << u.transfo;
+    for (QWidget* p : pages) { m_stack->removeWidget(p); m_itemOf.remove(p); }
+    // retrait de l'arbre (les elements enfants sont detruits avec leur parent)
+    QList<QTreeWidgetItem*> all; std::function<void(QTreeWidgetItem*)> walk = [&](QTreeWidgetItem* x) { all << x; for (int i = 0; i < x->childCount(); ++i) walk(x->child(i)); };
+    walk(u.item); for (auto* x : all) m_pageOf.remove(x);
+    delete u.item;
+    for (QWidget* p : pages) delete p;
+    delete u.mli; delete u.ana;
+    m_amps.removeAt(n - 1);
+    m_reg.clearOwnersWithPrefix(QString("A%1/").arg(n));
+    updateDistanceAvailability();
+}
+
+void ConfigWindow::createHydro(int n)
+{
+    HydroUi u; u.model = new HydroModel(this);
+    const QJsonObject st = m_hydroStash.take(n);
+    if (!st.isEmpty()) u.model->fromJson(st); else u.model->v["label"] = QString("Hydro %1").arg(n);
+    u.rx = new HydroRxPage(n, u.model, &m_cat, &m_reg);
+    u.geo = new HydroGeoPage(n, u.model, &m_cat);
+    for (Ui::ConfigPage* p : QList<Ui::ConfigPage*>{u.rx, u.geo}) connect(p, &Ui::ConfigPage::modified, this, [this]() { scheduleValidation(); });
+    const QString name = QString("Hydrophone %1").arg(n);
+    u.section = new SectionPage(name, "", {});
+    u.item = addItem(m_equipItem, name, u.section);          // a la fin : apres les amplis et les hydrophones precedents
+    auto* i1 = addItem(u.item, "Réception", u.rx);
+    auto* i2 = addItem(u.item, "Géométrie et correction", u.geo);
+    m_stack->removeWidget(u.section); u.section->deleteLater();
+    u.section = makeSection(name, "Réception acoustique : hydrophone, voie de l’enregistreur, géométrie et correction de cuve.",
+        {{"Réception", i1}, {"Géométrie et correction", i2}});
+    m_stack->addWidget(u.section); m_pageOf[u.item] = u.section; m_itemOf[u.section] = u.item;
+    m_hydros << u;
+    updateDistanceAvailability();
+}
+
+void ConfigWindow::destroyHydro(int n)
+{
+    HydroUi& u = m_hydros[n - 1];
+    m_hydroStash[n] = u.model->toJson();
+    for (QWidget* p : QList<QWidget*>{u.rx, u.geo, u.section}) { m_stack->removeWidget(p); m_itemOf.remove(p); }
+    for (int i = 0; i < u.item->childCount(); ++i) m_pageOf.remove(u.item->child(i));
+    m_pageOf.remove(u.item);
+    delete u.item;
+    for (QWidget* p : QList<QWidget*>{u.rx, u.geo, u.section}) delete p;
+    delete u.model;
+    m_hydros.removeAt(n - 1);
+    m_reg.clearOwnersWithPrefix(QString("H%1").arg(n));
+}
+
+void ConfigWindow::syncEquipment()
+{
+    const bool wasLoading = m_loading; m_loading = true;
+    const int na = m_bench->ampCount(), nh = m_bench->hydroCount();
+    QTreeWidgetItem* cur = m_tree->currentItem();
+    while (m_amps.size() > na) destroyAmp(m_amps.size());
+    while (m_hydros.size() > nh) destroyHydro(m_hydros.size());
+    while (m_amps.size() < na) createAmp(m_amps.size() + 1);
+    while (m_hydros.size() < nh) createHydro(m_hydros.size() + 1);
+    // la section "Réglages des équipements" liste ses sous-menus
+    {
+        QList<QPair<QString, QTreeWidgetItem*>> links;
+        for (int i = 0; i < m_amps.size(); ++i) links.append({QString("Ampli %1").arg(i + 1), m_amps[i].item});
+        for (int i = 0; i < m_hydros.size(); ++i) links.append({QString("Hydrophone %1").arg(i + 1), m_hydros[i].item});
+        QWidget* old = m_pageOf.value(m_equipItem);
+        QWidget* neu = makeSection("Réglages des équipements",
+            links.isEmpty() ? "Aucun équipement : indiquez le nombre d’amplificateurs et d’hydrophones dans « Banc et opérateur »." : "Choisissez l’équipement à régler.", links);
+        m_stack->removeWidget(old); old->deleteLater(); m_stack->addWidget(neu); m_pageOf[m_equipItem] = neu; m_itemOf.remove(old); m_itemOf[neu] = m_equipItem;
+    }
+    m_equipItem->setExpanded(true);
+    if (cur && m_pageOf.contains(cur)) m_tree->setCurrentItem(cur); else m_tree->setCurrentItem(m_equipItem);
+    m_loading = wasLoading;
+    if (m_scenSeq) m_scenSeq->refresh();          // v48 : la liste des amplis cibles suit le nombre d'amplis
+    onTreeSelection(); updateSummary(); scheduleValidation();
+}
+
+// ------------------------------------------------------------------------------------ navigation
+void ConfigWindow::onTreeSelection()
+{
+    auto* it = m_tree->currentItem(); if (!it) return;
+    QWidget* p = m_pageOf.value(it); if (!p) return;
+    m_stack->setCurrentWidget(p);
+    QStringList path; for (auto* x = it; x; x = x->parent()) path.prepend(x->text(0));
+    m_crumb->setText(path.join("   ›   "));
+    if (auto* cp = qobject_cast<Ui::ConfigPage*>(p)) cp->refresh();
+    QTreeWidgetItemIterator iter(m_tree, QTreeWidgetItemIterator::NotHidden); QList<QTreeWidgetItem*> order; while (*iter) { order << *iter; ++iter; }
+    const int k = order.indexOf(it); m_prev->setEnabled(k > 0); m_next->setEnabled(k >= 0 && k + 1 < order.size());
+}
+void ConfigWindow::goPrevious()
+{
+    QTreeWidgetItemIterator iter(m_tree, QTreeWidgetItemIterator::NotHidden); QList<QTreeWidgetItem*> order; while (*iter) { order << *iter; ++iter; }
+    const int k = order.indexOf(m_tree->currentItem()); if (k > 0) gotoItem(order[k - 1]);
+}
+void ConfigWindow::goNext()
+{
+    QTreeWidgetItemIterator iter(m_tree, QTreeWidgetItemIterator::NotHidden); QList<QTreeWidgetItem*> order; while (*iter) { order << *iter; ++iter; }
+    const int k = order.indexOf(m_tree->currentItem()); if (k >= 0 && k + 1 < order.size()) gotoItem(order[k + 1]);
+}
+
+// ------------------------------------------------------------------------------------ validation
+void ConfigWindow::scheduleValidation() { if (!m_loading) m_validationTimer.start(); }
+
+QStringList ConfigWindow::validateAll(bool markTree)
+{
+    QStringList errors; QMap<QTreeWidgetItem*, bool> bad;
+    auto check = [&](Ui::ConfigPage* p) { const QString e = p->validate(); if (!e.isEmpty()) { errors << e; if (auto* it = m_itemOf.value(p)) { bad[it] = true; it->setToolTip(0, e); } } else if (auto* it = m_itemOf.value(p)) it->setToolTip(0, QString()); };
+    check(m_bench);
+    for (int i = 0; i < m_amps.size(); ++i) {                 // porteuse MLI affichee dans la page d'analyse (limite de la recherche de f0)
+        auto& a = m_amps[i]; if (a.transfo) a.transfo->setCarrierHz(a.cls && a.cls->value() == kClassD ? ampConfig(i).carrierFreq : 0.0); }
+    for (auto& a : m_amps) for (Ui::ConfigPage* p : activePages(a)) check(p);
+    for (auto& h : m_hydros) { check(h.rx); check(h.geo); }
+    if (m_scenIo) { check(m_scenIo); check(m_scenPsu); check(m_scenSeq); }
+    // doublons de voies
+    auto dup = [&](const QString& group, const QString& what) {
+        QSet<QString> seen; for (const auto& c : m_reg.all(group)) { if (seen.contains(c)) { errors << QString("%1 : la voie %2 est affectée plusieurs fois.").arg(what, c); break; } seen.insert(c); } };
+    dup("CH", "Tension/courant"); dup("ai", "Température"); dup("MLI", "Sorties MLI"); dup("REC", "Enregistreur"); dup("AO", "Sorties analogiques");
+    if (markTree) {
+        QTreeWidgetItemIterator iter(m_tree);
+        while (*iter) { (*iter)->setForeground(0, bad.contains(*iter) ? QBrush(kErr) : QBrush(kOk)); ++iter; }
+        for (auto it = bad.begin(); it != bad.end(); ++it) for (auto* p = it.key()->parent(); p; p = p->parent()) p->setForeground(0, QBrush(kErr));
+        m_lastErrors = errors;
+        m_status->setStyleSheet(errors.isEmpty() ? "color:#00e676;font-size:12px;" : "color:#ff6b6b;font-size:12px;");
+        m_status->setText(errors.isEmpty() ? "Configuration complète." : QString("%1 point(s) à corriger — %2").arg(errors.size()).arg(errors.first()));
+        m_bench->setTriggerChannels([&] { QSet<QString> have;
+            for (int i = 0; i < m_amps.size(); ++i) { for (auto* c : m_amps[i].volt->cards()) if (!c->channel().isEmpty()) have << c->channel();
+                for (auto* c : m_amps[i].curr->cards()) if (!c->channel().isEmpty()) have << c->channel();
+                for (auto* c : m_amps[i].temp->cards()) if (!c->channel().isEmpty()) have << "Température/" + c->channel(); }
+            for (const auto& h : m_hydros) have << h.model->v.value("voie");
+            QStringList out; for (const auto& s : kTriggerOrder) if (have.contains(s)) out << s; return out; }());
+    }
+    return errors;
+}
+
+void ConfigWindow::updateSummary()
+{
+    auto uniq = [&](const QString& g) { const QStringList l = m_reg.all(g); return QSet<QString>(l.begin(), l.end()).size(); };
+    m_bench->setChannelSummary(QString("%1 ampli(s) · %2 hydrophone(s)  —  Voies tension/courant : %3/16 · Température : %4/32 · Sorties MLI : %5/32 · Sorties analogiques : %6/2 · Enregistreur : %7/6")
+        .arg(m_amps.size()).arg(m_hydros.size()).arg(uniq("CH")).arg(uniq("ai")).arg(uniq("MLI")).arg(uniq("AO")).arg(uniq("REC")));
+}
+
+bool ConfigWindow::loadCatalog(const QString& path, bool quiet)
+{
+    QString err; Catalog c; const bool ok = !path.isEmpty() && c.load(path, &err);
+    if (ok) { m_cat = std::move(c); Catalog::rememberPath(path); m_bench->setCatalogStatus(true, m_cat.summary()); }
+    else {
+        m_bench->setCatalogStatus(false, path.isEmpty() ? "Aucun catalogue Test.db trouvé : indiquez son chemin. Les listes de sondes et d’hydrophones resteront vides."
+                                                         : "Catalogue illisible : " + err);
+        if (!quiet && !path.isEmpty()) {}
+    }
+    if (ok) {
+        for (auto& a : m_amps) for (Ui::ConfigPage* p : QList<Ui::ConfigPage*>{a.volt, a.curr, a.temp}) p->refresh();
+        for (auto& h : m_hydros) { h.rx->refresh(); h.geo->refresh(); }
+        scheduleValidation();
+    }
+    return ok;
+}
+
+// ------------------------------------------------------------------------------------ JSON
+QJsonObject ConfigWindow::ampJson(int i, bool forStash) const
+{
+    const AmpUi& a = m_amps[i]; const QString c = a.cls->value();
+    QJsonObject o;
+    if (!c.isEmpty()) o["classe"] = c; else if (forStash) o["classe"] = QString();
+    // Seul le bloc de generation de la classe choisie est enregistre (la base refuse MLI avec la classe AB et Analogique avec la classe D).
+    if (forStash || c == kClassD) o["MLI"] = a.mli->toJson();
+    if (forStash || c == kClassAB) o["Analogique"] = a.ana->toJson();
+    o["Tension"] = a.volt->toJson(); o["Courant"] = a.curr->toJson(); o["Température"] = a.temp->toJson();
+    if (a.transfo) o["Analyse_transfo"] = a.transfo->toJson();
+    else if (!a.transfoRaw.isEmpty()) o["Analyse_transfo"] = a.transfoRaw;      // analyse desactivee : reecrit tel quel
+    return o;
+}
+
+QJsonObject ConfigWindow::buildJson() const
+{
+    QJsonObject root = m_bench->toJson();
+    root["automatisation"] = m_scen->json();
+    QJsonArray as, hs;
+    for (int i = 0; i < m_amps.size(); ++i) as << ampJson(i);
+    for (const auto& h : m_hydros) hs << h.model->toJson();
+    root["amplis"] = as; root["hydros"] = hs;
+    return root;
+}
+
+void ConfigWindow::applyJson(const QJsonObject& root)
+{
+    m_loading = true;
+    // tout est detruit puis recree depuis le JSON (pas de melange avec l'ancien etat)
+    while (m_amps.size()) destroyAmp(m_amps.size());
+    while (m_hydros.size()) destroyHydro(m_hydros.size());
+    m_ampStash.clear(); m_hydroStash.clear(); m_reg.clearOwnersWithPrefix("A"); m_reg.clearOwnersWithPrefix("H");
+    const QJsonArray as = root["amplis"].toArray(), hs = root["hydros"].toArray();
+    QJsonObject b = root;
+    b["nombre_amplis"] = qBound(0, root.contains("nombre_amplis") ? root["nombre_amplis"].toInt() : int(as.size()), 8);
+    b["nombre_hydros"] = qBound(0, root.contains("nombre_hydros") ? root["nombre_hydros"].toInt() : int(hs.size()), 6);
+    m_bench->fromJson(b);
+    m_scen->setJson(root["automatisation"].isObject() ? root["automatisation"].toObject() : ScenarioModel::empty());
+    for (int i = 0; i < as.size(); ++i) m_ampStash[i + 1] = as[i].toObject();
+    for (int i = 0; i < hs.size(); ++i) m_hydroStash[i + 1] = hs[i].toObject();
+    // un etat vide est quand meme "present" : on force une entree pour que la restauration s'applique
+    m_loading = false;
+    syncEquipment();
+    m_ampStash.clear(); m_hydroStash.clear();
+    validateAll(true);
+}
+
+void ConfigWindow::newConfiguration()
+{
+    if (QMessageBox::question(this, "Nouvelle configuration", "Repartir d’une configuration vide ?\nLes réglages actuels non enregistrés seront perdus (la base Test.db et l’opérateur sont conservés).") != QMessageBox::Yes) return;
+    QJsonObject o; o["nom"] = "Nouvelle configuration";
+    o["operateur"] = QJsonObject{{"nom", m_bench->operatorLastName()}, {"prenom", m_bench->operatorFirstName()}};
+    o["nombre_amplis"] = 0; o["nombre_hydros"] = 0;
+    applyJson(o);
+    showPage(m_bench);
+    m_status->setStyleSheet("color:#8b949e;font-size:12px;"); m_status->setText("Nouvelle configuration vide : ajoutez des amplificateurs et des hydrophones.");
+}
+
+void ConfigWindow::saveToDb() { saveToDbImpl(false); }
+
+// quiet : enregistrement lance par VALIDER -> remplace sans demander la configuration du meme nom
+bool ConfigWindow::saveToDbImpl(bool quiet)
+{
+    const QString db = m_bench->dbPath();
+    if (db.isEmpty() || !QFileInfo::exists(db)) { QMessageBox::warning(this, "Enregistrer", "Aucune base Test.db sélectionnée. Indiquez-la dans « Banc et opérateur »."); showPage(m_bench); return false; }
+    if (m_bench->operatorLastName().isEmpty() || m_bench->operatorFirstName().isEmpty()) {
+        QMessageBox::warning(this, "Enregistrer", "Renseignez le nom et le prénom de l’opérateur (page « Banc et opérateur »)."); showPage(m_bench); return false; }
+    const QStringList errs = validateAll(true);
+    if (!errs.isEmpty()) {
+        QMessageBox::warning(this, "Configuration incomplète", QString("La base n’accepte que des configurations complètes. %1 point(s) à corriger :\n\n• %2")
+            .arg(errs.size()).arg(errs.mid(0, 8).join("\n• ")) + (errs.size() > 8 ? "\n…" : "")); return false; }
+    QString err; int id = 0;
+    bool ok = Catalog::saveConfiguration(db, m_bench->name(), m_bench->operatorLastName(), m_bench->operatorFirstName(), buildJson(), false, &id, &err);
+    if (!ok && err == "EXISTS") {
+        if (!quiet && QMessageBox::question(this, "Remplacer la configuration", QString("Une configuration « %1 » existe déjà dans la base. La remplacer ?").arg(m_bench->name())) != QMessageBox::Yes) return false;
+        ok = Catalog::saveConfiguration(db, m_bench->name(), m_bench->operatorLastName(), m_bench->operatorFirstName(), buildJson(), true, &id, &err);
+    }
+    if (!ok) { QMessageBox::critical(this, "Enregistrer", "Écriture refusée par la base :\n" + err); return false; }
+    m_status->setStyleSheet("color:#00e676;font-size:12px;");
+    m_status->setText(QString("Configuration « %1 » enregistrée dans %2 (n° %3).").arg(m_bench->name(), QFileInfo(db).fileName()).arg(id));
+    return true;
+}
+
+void ConfigWindow::loadFromDb()
+{
+    QString err; const auto list = Catalog::storedConfigurations(m_bench->dbPath(), &err);
+    if (list.isEmpty()) { QMessageBox::information(this, "Charger", err.isEmpty() ? "Aucune configuration enregistrée dans cette base." : err); return; }
+    QStringList items; for (const auto& c : list) items << QString("%1 · %2 · %3 · %4").arg(c.id).arg(c.name, c.operatorName.isEmpty() ? "—" : c.operatorName, c.modified);
+    bool ok; const QString pick = QInputDialog::getItem(this, "Charger depuis la base", "Configuration :", items, 0, false, &ok);
+    if (!ok) return;
+    const int k = items.indexOf(pick); if (k < 0) return;
+    if (list[k].version < 2) { QMessageBox::warning(this, "Charger", QString("La configuration « %1 » est de version %2 : les configurations de version 1 ne sont pas converties (avant le choix de classe AB/D) et leur chargement est refusé. Recréez-la dans cette version.").arg(list[k].name).arg(list[k].version)); return; }
+    QJsonObject c = list[k].content; c["nom"] = list[k].name;
+    // l'operateur est stocke dans la table « Opérateur », pas dans le contenu de ces anciennes lignes
+    if (!c.contains("operateur") && !list[k].operatorName.isEmpty()) {
+        const QStringList p = list[k].operatorName.split(' '); c["operateur"] = QJsonObject{{"prenom", p.value(0)}, {"nom", p.mid(1).join(' ')}}; }
+    applyJson(c);
+    m_status->setText(QString("Configuration « %1 » chargée depuis la base.").arg(list[k].name));
+}
+
+void ConfigWindow::deleteFromDb()
+{
+    QString err; const auto list = Catalog::storedConfigurations(m_bench->dbPath(), &err);
+    if (list.isEmpty()) { QMessageBox::information(this, "Supprimer", err.isEmpty() ? "Aucune configuration enregistrée dans cette base." : err); return; }
+    QStringList items; for (const auto& c : list) items << QString("%1 · %2 · %3").arg(c.id).arg(c.name, c.modified);
+    bool ok; const QString pick = QInputDialog::getItem(this, "Supprimer de la base", "Configuration à supprimer :", items, 0, false, &ok);
+    if (!ok) return;
+    const int k = items.indexOf(pick); if (k < 0) return;
+    if (QMessageBox::question(this, "Supprimer", QString("Supprimer définitivement « %1 » de la base ? (Le parc de matériel n’est pas touché.)").arg(list[k].name)) != QMessageBox::Yes) return;
+    if (!Catalog::deleteConfiguration(m_bench->dbPath(), list[k].id, &err)) QMessageBox::critical(this, "Supprimer", err);
+}
+
+// ------------------------------------------------------------------------------------ vers le reste du logiciel
+AmplifierConfig ConfigWindow::ampConfig(int i) const
+{
+    const AmpUi& a = m_amps[i]; AmplifierConfig c; c.id = i + 1;
+    const auto& pv = a.mli->preview; const auto& v = a.mli->variables;
+    if (a.cls && a.cls->value() == kClassAB && a.ana) {                // sortie 5413 de l'ampli (mesure TVR / TCR)
+        c.aoVoie = a.ana->voie; c.highZ = !a.ana->charge.startsWith("50"); c.maxVpp = a.ana->maxVpp(); c.extGain = a.ana->externalGain(); }
+    c.wavFile = (a.cls && a.cls->value() == kClassAB && a.ana && a.ana->src) ? a.ana->src->wavPath : a.mli->wavPath;      // WAV injecte : celui du parcours AB ou MLI
+    { const bool ab = a.cls && a.cls->value() == kClassAB && a.ana && a.ana->src; c.cls = ab ? "AB" : "D";
+      c.wavChannel = qMax(1, (ab ? a.ana->src->preview : a.mli->preview).value("canal", "1").toInt()); }
+    c.filterFile = (a.mli->filter.active && a.mli->filter.def.valid()) ? a.mli->filter.def.sourcePath : QString();
+    c.carrierType = v.value("porteuse") == "Dent de scie" ? "Dent de scie" : "Triangle";
+    double f = 0, A = 1, off = 0, m = 1;
+    if (num(pv.value("frequence"), &f)) c.carrierFreq = f * 1000.0;
+    num(pv.value("amplitude_porteuse"), &A); num(pv.value("offset_porteuse"), &off); num(pv.value("indice"), &m);
+    // le generateur compare le signal normalise a (porteuse*amplitude + offset) ; m*s > A*c + o  <=>  s > (A/m)*c + o/m
+    if (m > 0) { c.amplitude = A / m; c.offset = off / m; } else { c.amplitude = A; c.offset = off; }
+    for (const auto& f : a.mli->frames()) { const QString o = a.mli->assignments.value(f.first); if (!o.isEmpty()) { c.mliPin = o; break; } }   // 1re trame
+    const double ft = m_bench->acquisitionHz("temperature"), fv = m_bench->acquisitionHz("tension_courant");
+    if (ft > 0) c.tempAcqFreq = ft;
+    if (fv > 0) { c.voltAcqFreq = fv; c.currAcqFreq = fv; }
+    c.tempProbeCount = 0;
+    for (auto* card : a.temp->cards()) if (card->isActive()) {
+        ++c.tempProbeCount; const QJsonObject vars = card->toJson()["variables"].toObject();
+        c.tempChannels << card->channel(); c.tempLabels << vars["label"].toString(); c.tempTypes << vars["type_thermocouple"].toString("K");
+    }
+    c.voltChannelCount = a.volt->activeCount(); c.currChannelCount = a.curr->activeCount();
+    return c;
+}
+
+SystemConfig ConfigWindow::config() const
+{
+    SystemConfig c;
+    c.rec = m_bench->recordConfig();
+    for (int i = 0; i < m_amps.size(); ++i) c.amplifiers << ampConfig(i);
+    for (int i = 0; i < m_hydros.size(); ++i) {
+        const auto& v = m_hydros[i].model->v; HydrophoneConfig h; h.id = i + 1;
+        const QString ch = v.value("voie"); h.channel = ch.mid(ch.lastIndexOf("ai") + 2).toInt() + 1;
+        double x; if (num(v.value("gain_ampli"), &x)) h.gain = x;
+        const double fs = m_bench->acquisitionHz("hydrophones"); if (fs > 0) h.sampleRate = int(fs);
+        if (num(v.value("distance"), &x)) h.distance = x;
+        if (num(v.value("profondeur_hydrophone"), &x)) h.depth = x;
+        h.model = v.value("hydrophone"); h.label = v.value("label");
+        if (num(v.value("celerite"), &x) && x > 0) h.celerity = x;
+        if (num(v.value("profondeur_source"), &x)) h.sourceDepth = x;
+        if (const HydroEntry* he = m_cat.findHydro(h.model)) h.sensitivity = he->curve;
+        if (m_hydros[i].model->correctionActive) {                  // meme calcul que la page Geometrie et correction
+            double a = 0, b = 0, lim = 0; num(v.value("correction_min"), &a); num(v.value("correction_max"), &b); num(v.value("correction_limite"), &lim);
+            for (const auto& t : m_cat.tankCalibrations) if (t.name == v.value("cuve"))
+                for (const auto& e : t.data.value("courbe").toArray()) { const QJsonArray p = e.toArray(); const double f = p.at(0).toDouble(), r = p.at(1).toDouble();
+                    h.tankCorrection << QPointF(f, (f >= a && f <= b) ? std::clamp(-r, -lim, lim) : 0.0); }
+        }
+        c.hydrophones << h;
+    }
+    for (int i = 0; i < m_amps.size(); ++i) {                       // voies V / I a lire sur les PXIe-5108
+        int k = 0;
+        for (auto* card : m_amps[i].volt->cards()) { ++k; ScopeChannelCfg s;
+            if (card->scopeConfig(&s, QString("V_AMP%1_%2").arg(i + 1).arg(k))) { s.amp = i + 1; c.scope << s; } }
+        k = 0;
+        for (auto* card : m_amps[i].curr->cards()) { ++k; ScopeChannelCfg s;
+            if (card->scopeConfig(&s, QString("I_AMP%1_%2").arg(i + 1).arg(k))) { s.amp = i + 1; c.scope << s; } }
+    }
+    for (int i = 0; i < m_amps.size(); ++i) {                       // analyse transformateur : roles des voies V / I
+        if (!m_amps[i].transfo) continue;                           // analyse transformateur desactivee (v20)
+        TransfoCfg t = m_amps[i].transfo->config();
+        if (m_amps[i].cls && m_amps[i].cls->value() == kClassD) {    // la porteuse MLI ne doit pas etre prise pour la fondamentale
+            const double fc = ampConfig(i).carrierFreq; if (fc > 0) t.fMaxHz = std::min(t.fMaxHz, 0.8 * fc); }
+        c.transfo << t;
+        if (!t.enabled) continue;
+        const QList<QPair<QString, QString>> roles{{t.vp, "Vp"}, {t.ip, "Ip"}, {t.vs, "Vs"}, {t.is, "Is"}, {t.va, "Va"}, {t.ia, "Ia"}};
+        for (const auto& r : roles) if (!r.first.isEmpty()) for (auto& s : c.scope) if (s.label == r.first) s.simRole = r.second;
+    }
+    c.sv = m_tools->svConfig();
+    return c;
+}
+
+// v62 : declenchement et duree regles depuis le menu SAVE-TRIG de la Supervision (gardes dans la page Banc, masques)
+void ConfigWindow::setRecordConfig(const RecordConfig& r) { m_bench->setRecordConfig(r); }
+QStringList ConfigWindow::triggerChannels() const { return m_bench->triggerChannels(); }
+
+// v60 : le calibre de la voie n'est plus sur la carte de sonde ; la Supervision le change par le nom du trace
+bool ConfigWindow::setScopeRange(const QString& label, const QString& range)
+{
+    for (int i = 0; i < m_amps.size(); ++i) {
+        const QPair<ProbePage*, QString> pages[2] = {{m_amps[i].volt, "V"}, {m_amps[i].curr, "I"}};
+        for (const auto& pg : pages) {
+            if (!pg.first) continue;
+            int k = 0;
+            for (ProbeCard* card : pg.first->editableCards()) { ++k; ScopeChannelCfg s;
+                if (card->scopeConfig(&s, QString("%1_AMP%2_%3").arg(pg.second).arg(i + 1).arg(k)) && s.label == label) return card->setRange(range); }
+        }
+    }
+    return false;
+}
+
+QString ConfigWindow::generationBlocker(int i) const
+{
+    const AmpUi& a = m_amps[i]; const auto& v = a.mli->variables;
+    const QString e = a.cfg->validate(); if (!e.isEmpty()) return e;
+    if (a.mli->wavPath.isEmpty()) return "Aucun fichier WAV chargé (étape 1).";
+    if (!a.mli->wav.ok) return "Le fichier WAV est illisible sur ce poste (étape 1).";
+    // v59 : la PWM multiniveaux est acceptee (trames = sorties des comparateurs, voir MliSimulator::run)
+    if (v.value("modulation") != "PWM" && v.value("modulation") != "PWM multiniveaux")
+        return QString("La modulation « %1 » n’est pas encore implémentée dans le générateur de trames : PWM et PWM multiniveaux (porteuses) seulement.").arg(v.value("modulation").isEmpty() ? "non choisie" : v.value("modulation"));
+    if (a.mli->filter.active && a.mli->filter.def.format != "FIR") return "Le générateur n’applique pour l’instant que des filtres FIR : désactivez le filtre ou chargez des coefficients FIR.";
+    double m; if (!num(a.mli->preview.value("indice"), &m) || m <= 0) return "La profondeur de modulation doit être strictement positive.";
+    if (a.mli->frames().isEmpty()) return "Aucune trame binaire pour cette sélection.";
+    return QString();
+}
+
+void ConfigWindow::requestGeneration(int i)
+{
+    if (i < 0 || i >= m_amps.size()) return;
+    const QString b = generationBlocker(i);
+    if (!b.isEmpty()) { m_amps[i].voices->setMliResult(false, b); return; }
+    m_amps[i].voices->setMliResult(true, "Génération en cours…");
+    emit generateMliRequested(ampConfig(i));
+}
+
+bool ConfigWindow::buildMliLines(QVector<quint32>* words, double* clockHz, QString* err, bool allowNone, const QSet<int>& only)
+{
+    QVector<QVector<quint32>> seqs; double clk = 0;
+    for (int i = 0; i < m_amps.size(); ++i) {
+        if (m_amps[i].cls && m_amps[i].cls->value() == kClassAB) continue;          // classe AB : generation analogique (5413)
+        if (!only.isEmpty() && !only.contains(i + 1)) continue;                   // v58 : amplis choisis par un scenario
+        const QString b = generationBlocker(i);
+        if (!b.isEmpty()) { if (err) *err = QString("Ampli %1 : %2").arg(i + 1).arg(b); return false; }
+        MliSimulator sim; QVector<quint32> w; double c = 0; QString e;
+        if (!sim.generateWords(*m_amps[i].mli, 12000000, &w, &c, &e)) { if (err) *err = QString("Ampli %1 : %2").arg(i + 1).arg(e); return false; }
+        if (clk > 0 && std::fabs(c - clk) > 1e-6 * clk) { if (err) *err = "Les amplis en classe D n'ont pas la même fréquence d'échantillonnage MLI : émission simultanée impossible."; return false; }
+        clk = c; seqs << w;
+    }
+    if (seqs.isEmpty()) { if (allowNone) { words->clear(); *clockHz = 0; return true; }
+                          if (err) *err = "Aucun ampli en classe D à émettre (la classe AB se lance depuis son onglet Live)."; return false; }
+    qint64 n = 0; for (const auto& s : seqs) n = std::max<qint64>(n, s.size());
+    QVector<quint32> out(int(n), 0u);
+    for (const auto& s : seqs) for (qint64 k = 0; k < n; ++k) out[int(k)] |= s[int(k % s.size())];       // plus court : rejoue en boucle
+    *words = out; *clockHz = clk; return true;
+}
+
+int ConfigWindow::ampCount() const { return m_amps.size(); }
+
+bool ConfigWindow::buildMliBurst(int ampId, const QVector<float>& x, double fs, bool applyFilter, QVector<quint32>* words, double* clockHz, double* carrierHz, QString* err)
+{
+    auto fail = [&](const QString& e) { if (err) *err = e; return false; };
+    const int i = ampId - 1;
+    if (i < 0 || i >= m_amps.size() || !m_amps[i].mli) return fail(QString("ampli %1 introuvable dans la configuration").arg(ampId));
+    if (m_amps[i].cls && m_amps[i].cls->value() == kClassAB) return fail(QString("l’ampli %1 est en classe AB").arg(ampId));
+    const MliModel& src = *m_amps[i].mli;
+    { const QString e = m_amps[i].cfg ? m_amps[i].cfg->validate() : QString(); if (!e.isEmpty()) return fail("réglages MLI : " + e); }
+    if (src.variables.value("modulation") != "PWM" && src.variables.value("modulation") != "PWM multiniveaux")
+        return fail("seules les modulations PWM et PWM multiniveaux sont gérées par le générateur de trames (réglages MLI › étape 3)");   // v59
+    if (x.size() < 2 || fs <= 0) return fail("signal de mesure vide");
+    MliModel m;                                      // copie des reglages, sans relire le WAV du disque
+    m.variables = src.variables; m.preview = src.preview; m.assignments = src.assignments; m.legacy = src.legacy;
+    m.filter = src.filter; if (!applyFilter) m.filter.active = false;
+    if (m.filter.active && m.filter.def.format != "FIR") return fail("le filtre de l’ampli n’est pas un FIR : décochez « Appliquer le filtre MLI »");
+    m.preview["canal"] = "1";
+    WavInfo w; w.ok = true; w.name = "salve de mesure"; w.path = QString("mesure:%1:%2").arg(x.size()).arg(fs); w.fs = fs; w.channels = 1; w.bits = 32;
+    w.frames = x.size(); w.duration = x.size() / fs; w.format = "float"; w.samples = {x};
+    m.wav = w; m.wavPath = w.path;
+    double fk = 0; { QString t = m.preview.value("frequence"); t.replace(',', '.'); fk = t.toDouble(); }
+    if (carrierHz) *carrierHz = fk * 1000.0;
+    MliSimulator sim; QString e;
+    if (!sim.generateWords(m, 50000000, words, clockHz, &e)) return fail(e);
+    return true;
+}
+
+bool ConfigWindow::buildAnalogOutputs(QList<AbOutput>* outs, QString* err, const QSet<int>& only)
+{
+    outs->clear(); QMap<QString, int> used;
+    for (int i = 0; i < m_amps.size(); ++i) {
+        if (!m_amps[i].cls || m_amps[i].cls->value() != kClassAB || !m_amps[i].ana) continue;
+        if (!only.isEmpty() && !only.contains(i + 1)) continue;                   // v58
+        AnalogModel* m = m_amps[i].ana;
+        if (m->voie.isEmpty()) { if (err) *err = QString("Ampli %1 (classe AB) : aucune voie du PXIe-5413 choisie (Génération analogique › étape 3).").arg(i + 1); return false; }
+        if (m_amps[i].alive) { const QString v = m_amps[i].alive->validate(); if (!v.isEmpty()) { if (err) *err = QString("Ampli %1 (classe AB) : %2").arg(i + 1).arg(v); return false; } }
+        AbOutput o; o.amp = i + 1; o.channel = m->voie.endsWith("ao1") ? "1" : "0";
+        if (used.contains(o.channel)) { if (err) *err = QString("Amplis %1 et %2 (classe AB) utilisent tous les deux la voie ao%3 du PXIe-5413 : une voie par ampli.").arg(used[o.channel]).arg(i + 1).arg(o.channel); return false; }
+        QString e; if (!m->prepared(&o.x, &o.fs, &e) || o.x.isEmpty()) { if (err) *err = QString("Ampli %1 (classe AB) : %2").arg(i + 1).arg(e.isEmpty() ? QString("signal non préparé (WAV)") : e); return false; }
+        double A = 0, lvl = 100; { QString t = m->amplitude; t.replace(',', '.'); A = t.toDouble(); QString l = m->niveau; l.replace(',', '.'); bool ok = false; const double v = l.toDouble(&ok); if (ok) lvl = v; }
+        o.peak = A / 2.0 * std::clamp(lvl, 0.0, 100.0) / 100.0; o.highZ = !m->charge.startsWith("50");
+        used[o.channel] = i + 1; *outs << o;
+    }
+    return true;
+}
+
+void ConfigWindow::setAnalogStatus(bool ok, const QString& message)
+{ for (auto& a : m_amps) if (a.alive) a.alive->setOutputStatus(ok, message); }
+void ConfigWindow::setLinesStatus(bool ok, const QString& message)
+{ for (auto& a : m_amps) if (a.voices) a.voices->setLinesStatus(ok, message); }
+void ConfigWindow::setMliResult(int ampId, bool ok, const QString& message, const QVector<quint8>&)
+{
+    if (ampId >= 1 && ampId <= m_amps.size()) m_amps[ampId - 1].voices->setMliResult(ok, message);
+}
+
+void ConfigWindow::onValidate()
+{
+    const QStringList errs = validateAll(true);
+    if (!errs.isEmpty()) {
+        QMessageBox::warning(this, "Configuration incomplète", QString("%1 point(s) à corriger :\n\n• %2").arg(errs.size()).arg(errs.mid(0, 12).join("\n• ")) + (errs.size() > 12 ? "\n…" : ""));
+        return;
+    }
+    emit configChanged(config());
+    m_status->setStyleSheet("color:#00e676;font-size:12px;"); m_status->setText("Configuration validée et appliquée.");
+    if (m_saveOnValidate && m_saveOnValidate->isChecked() && saveToDbImpl(true))
+        m_status->setText(QString("Configuration validée, appliquée et enregistrée dans la base (« %1 »).").arg(m_bench->name()));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// FICHIER : src/MainWindow.cpp
+////////////////////////////////////////////////////////////////////////////////
+
+#include "MainWindow.h"
+#include "ScenarioPages.h"
+#include "ScenarioRunner.h"
+#include "ui_MainWindow.h"
+#include "GraphWidget.h"
+#include "ScopePanel.h"
+#include "SpectroWidget.h"
+#include "MeasureWindow.h"
+#include "ConfigWindow.h"
+#include "ReplayWindow.h"
+#include "DbManagerPage.h"
+#include "ProbePages.h"
+#include "BinFile.h"
+#include "TransfoAnalysis.h"
+#include <cmath>
+#include <QRegularExpression>
+#include <QJsonArray>
+#include <QJsonObject>
+#include "StyleManager.h"
+#include <QMenuBar>
+#include <QMenu>
+#include <QAction>
+#include <QStatusBar>
+#include <QLabel>
+#include <QPushButton>
+#include <QFrame>
+#include <QScrollArea>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QGridLayout>
+#include <QButtonGroup>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QGroupBox>
+#include <QStyle>
+#include <QTextEdit>
+#include <QToolBar>
+#include <QCheckBox>
+#include <QDialog>
+#include <QDateTime>
+#include <QApplication>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QCloseEvent>
+#include <QSettings>
+#include <QScreen>
+#include <QStandardPaths>
+#include <QDir>
+#include <QFile>
+#include <QTextStream>
+
+static const qint64 STALE_MS = 2500;
+
+MainWindow::MainWindow(const ConnectionConfig& cfg, HardwareManager* hw, QWidget* parent)
+    : QMainWindow(parent), ui(new Ui::MainWindow), m_hw(hw), m_connConfig(cfg)
+{
+    ui->setupUi(this);
+    setStyleSheet(StyleManager::instance().mainStyleSheet());
+
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/logs";
+    QDir().mkpath(dir);
+    m_logPath = dir + "/acoustimeter_" + QDate::currentDate().toString("yyyyMMdd") + ".log";
+
+    // Fenetre de configuration unique (creee masquee : sa configuration pilote le materiel)
+    m_configWindow = new ConfigWindow(nullptr);
+    connect(m_configWindow, &ConfigWindow::dbManagerRequested, this, &MainWindow::openDbManager);   // v59
+    m_configWindow->setStyleSheet(StyleManager::instance().configStyleSheet());
+    m_configWindow->setAttribute(Qt::WA_DeleteOnClose, false);
+    connect(m_configWindow, &ConfigWindow::configChanged,        this, &MainWindow::onConfigChanged);
+    if (auto* sp = m_configWindow->scenarioPage()) {      // v58 : execution des scenarios
+        sp->runner()->setMliHook([this](int amp, const QString& action, QString* err) { return scenarioMli(amp, action, err); });
+        connect(sp, &ScenarioSeqPage::logMessage, this, &MainWindow::appendLog);
+    }
+    connect(m_configWindow, &ConfigWindow::generateMliRequested, m_hw, &HardwareManager::generateMli);
+    connect(m_configWindow, &ConfigWindow::linesEmissionRequested, this, [this](int, const QVector<quint32>& w, double c, bool b) { m_hw->startLines(w, c, b); startMeasures(); recEvent("mli_play", "Lecture écran MLI"); noteMli(w, c); });
+    connect(m_configWindow, &ConfigWindow::analogTransportRequested, this, [this](int amp, const QString& a) {
+        appendLog("info", QString("Ampli %1 (classe AB) : %2 de la génération analogique").arg(amp).arg(a));
+        if (a == "stop" || a == "pause") { m_lastAb.remove(amp); m_lastAbFs.remove(amp); }
+        recEvent("ab_" + a, QString("Ampli %1").arg(amp));
+        if (a == "play") startMeasures(); else stopMeasures(); });
+    connect(m_configWindow, &ConfigWindow::analogOutputRequested, this, [this](int amp, const QVector<float>& x, double fs, const QString& voie, bool hz, double pk, bool bypass) {
+        const QString ch = voie.endsWith("ao1") ? "1" : "0";
+        { QVector<float> v(x.size()); for (int i = 0; i < x.size(); ++i) v[i] = x[i] * float(pk); m_lastAb[amp] = v; m_lastAbFs[amp] = fs; recordAb(amp, v, fs); }
+        if (m_connConfig.offline) { m_configWindow->setAnalogStatus(true, "Hors ligne : sortie PXIe-5413 simulée (aucune carte)."); return; }
+        appendLog("info", QString("Ampli %1 : sortie PXIe-5413 voie ao%2 demandée (%3 échantillons, ±%4 V crête, %5)").arg(amp).arg(ch).arg(x.size()).arg(pk, 0, 'g', 5).arg(hz ? "charge à vide" : "50 Ω"));
+        m_hw->startFgen(x, fs, ch, hz, pk, bypass); });
+    connect(m_configWindow, &ConfigWindow::analogOutputPeakChanged, this, [this](int, double pk) { recEvent("ab_niveau", QString("±%1 V crête").arg(pk, 0, 'g', 5)); if (!m_connConfig.offline) m_hw->setFgenPeak(pk); });
+    connect(m_configWindow, &ConfigWindow::analogOutputStopRequested, this, [this](const QString& w) { if (!m_connConfig.offline) m_hw->stopFgen(w); });
+    connect(m_hw, &HardwareManager::fgenStatus, m_configWindow, &ConfigWindow::setAnalogStatus);
+    connect(m_hw, &HardwareManager::fgenStatus, this, [this](bool ok, const QString& m) {      // v50 : retour de la sortie 5413 lancee par la supervision
+        if (!m_supAbPending) return;
+        m_supAbPending = false; m_supAbOn = ok;
+        if (!ok) { appendLog("err", "Émission classe AB : " + m); if (!m_hw->emitting()) m_supEmitAmps.clear(); }
+        else if (!m_hw->emitting()) { resetMeasureValues(); recEvent("emission_on"); }
+        updateEmitButton(); refreshSidebarStatus(); });
+    connect(m_configWindow, &ConfigWindow::linesStopRequested, this, [this](const QString& w) { appendLog("warn", "Sortie MLI coupée à la demande de l'aperçu : " + w); m_hw->stopEmission(); stopMeasures(); recEvent("mli_stop", w); });
+    connect(m_hw, &HardwareManager::linesStatus, m_configWindow, &ConfigWindow::setLinesStatus);
+    connect(m_hw, &HardwareManager::linesStatus, this, [this](bool ok, const QString& m) { if (!ok) appendLog("err", m); });
+    connect(m_configWindow, &ConfigWindow::ampVoieToggled,       this, &MainWindow::onAmpVoieToggled);
+    connect(m_configWindow, &ConfigWindow::hardwareMappingChanged, this, [this]() { applyTempLimit(); m_hw->applyConfig(m_cfg); });
+    m_cfg = m_configWindow->config();
+    m_cfg.connection = cfg;
+
+    setupMenuBar();
+    setupVoieBar();
+    setupCharts();
+    setupSidebar();
+    setupLogView();
+    QTimer::singleShot(0, this, [this]() {   // v32 : retrouve l'etat masque / affiche du panneau et du terminal
+        setPanelsVisible(QSettings().value("ui/panneauMesures", true).toBool(), QSettings().value("ui/terminal", true).toBool()); });
+    setupStatusBar();
+
+    connect(m_hw, &HardwareManager::devicesDetected,     this, &MainWindow::onDevicesDetected);
+    connect(m_hw, &HardwareManager::channelsConfigured,  this, &MainWindow::onChannelsConfigured);
+    connect(m_hw, &HardwareManager::temperatureUpdated,  this, &MainWindow::onTemperature);
+    connect(m_hw, &HardwareManager::slowUpdated,         this, &MainWindow::onSlow);
+    connect(m_hw, &HardwareManager::slowStats,           this, &MainWindow::onSlowStats);
+    connect(m_hw, &HardwareManager::scopeStateChanged,   this, [this](bool on) { if (m_scopeAct) m_scopeAct->setChecked(on); if (on) { resetMeasureValues(); resetTransfoValues(); } });
+    connect(m_hw, &HardwareManager::scopeBlocks,         this, &MainWindow::onScopeBlocks);
+    connect(m_hw, &HardwareManager::acousticBlock,       this, &MainWindow::onAcoustic);
+    connect(m_hw, &HardwareManager::saturation,          this, &MainWindow::onSaturation);
+    connect(m_hw, &HardwareManager::errorOccurred,       this, &MainWindow::onHwError);
+    connect(m_hw, &HardwareManager::logMessage,          this, &MainWindow::appendLog);
+    connect(m_hw, &HardwareManager::mliGenerated,        this, &MainWindow::onMliGenerated);
+    connect(m_hw, &HardwareManager::emissionStateChanged,this, &MainWindow::onEmissionState);
+
+    m_watchTimer = new QTimer(this);
+    connect(m_watchTimer, &QTimer::timeout, this, &MainWindow::watchdog);
+    m_watchTimer->start(1000);
+
+    updateNiBadge();
+    if (m_connConfig.offline) {
+        appendLog("warn", "MODE HORS LIGNE : aucune carte NI, aucune mesure, émission impossible");
+    } else {
+        appendLog("ok", QString("Connexion matérielle : %1 carte(s) NI").arg(m_hw->devices().size()));
+        for (const auto& d : m_hw->devices()) appendLog("info", QString("%1 : %2").arg(d.name, d.productType));
+        applyTempLimit();
+        m_hw->applyConfig(m_cfg);             // demarre la surveillance (temperatures, tensions, courants)
+    }
+    appendLog("info", "Configuration par défaut chargée : ouvrir CONFIG pour l'ajuster puis VALIDER");
+}
+
+MainWindow::~MainWindow()
+{
+    if (m_configWindow) { m_configWindow->close(); delete m_configWindow; m_configWindow = nullptr; }
+    delete ui;
+}
+
+void MainWindow::closeEvent(QCloseEvent* e)
+{
+    m_hw->emergencyStop();                    // arret controle : emission puis acquisitions
+    if (m_rec) { m_rec->close(); delete m_rec; m_rec = nullptr; }
+    if (m_replay) m_replay->close();
+    if (m_configWindow) m_configWindow->close();
+    e->accept();
+}
+
+// ----------------------------------------------------------------------------- menus / barre
+void MainWindow::showAbout()
+{
+    QDialog* dlg = new QDialog(this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle("À propos — ACOUSTIMETER");
+    dlg->setFixedSize(420, 260);
+    dlg->setStyleSheet(StyleManager::instance().appStyleSheet());
+    auto* l = new QVBoxLayout(dlg);
+    auto addRow = [&](const QString& lbl, const QString& val) {
+        auto* hl = new QHBoxLayout();
+        auto* lb = new QLabel(lbl); lb->setStyleSheet("color:#8b949e;font-size:13px;");
+        auto* vl = new QLabel(val); vl->setStyleSheet("color:#00d4ff;font-size:13px;font-weight:bold;");
+        vl->setAlignment(Qt::AlignRight); hl->addWidget(lb); hl->addWidget(vl); l->addLayout(hl); };
+    addRow("Version", "1.0 (production)");
+    addRow("NI-DAQmx", HardwareManager::niCompiled() ? "compilé" : "NON compilé");
+    addRow("Cartes détectées", QString::number(m_hw->devices().size()));
+    addRow("Mode", m_connConfig.offline ? "HORS LIGNE" : "matériel réel");
+    addRow("Qt", QT_VERSION_STR);
+    auto* ok = new QPushButton("Fermer"); ok->setProperty("cssClass", "primary");
+    connect(ok, &QPushButton::clicked, dlg, &QDialog::accept);
+    l->addWidget(ok);
+    dlg->show();
+}
+
+void MainWindow::setupMenuBar()
+{
+    auto* mFile = menuBar()->addMenu("Fichier");
+    connect(mFile->addAction("Exporter données (CSV)..."), &QAction::triggered, this, &MainWindow::exportCSV);
+    mFile->addSeparator();
+    connect(mFile->addAction("Quitter"), &QAction::triggered, this, &QWidget::close);
+
+    auto* mAcq = menuBar()->addMenu("Acquisition");
+    connect(mAcq->addAction("Démarrer / arrêter l'acquisition hydrophones"), &QAction::triggered, this, &MainWindow::toggleAcquisition);
+    connect(mAcq->addAction("Démarrer / arrêter l'émission"), &QAction::triggered, this, &MainWindow::toggleEmission);
+    m_recAct = mAcq->addAction("Enregistrer les signaux dans un fichier .bin…");
+    m_recAct->setCheckable(true);
+    connect(m_recAct, &QAction::toggled, this, &MainWindow::toggleRecording);
+    m_scopeAct = mAcq->addAction("Mesurer tensions / courants (PXIe-5108)");
+    m_scopeAct->setCheckable(true);
+    connect(m_scopeAct, &QAction::triggered, this, [this](bool on) { if (on) startMeasures(); else stopMeasures(); });
+    mAcq->addSeparator();
+    connect(mAcq->addAction("ARRÊT D'URGENCE"), &QAction::triggered, this, &MainWindow::emergencyStop);
+    mAcq->addSeparator();
+    connect(mAcq->addAction("Mesure TVR / TPR…"), &QAction::triggered, this, &MainWindow::openMeasure);   // remplace « Mesure Sv » (v23)
+
+    auto* mTools = menuBar()->addMenu("Outils");
+    connect(mTools->addAction("Calibration (auto-calibration NI)"), &QAction::triggered, m_hw, &HardwareManager::selfCalibrate);
+    connect(mTools->addAction("Diagnostic matériel"), &QAction::triggered, this, &MainWindow::showDiagnostic);
+    connect(mTools->addAction("Configuration..."), &QAction::triggered, this, &MainWindow::openConfig);
+    connect(mTools->addAction("Gestion de la base..."), &QAction::triggered, this, &MainWindow::openDbManager);   // v59
+    connect(mTools->addAction("Analyse..."), &QAction::triggered, this, &MainWindow::openReplay);     // v32 : comme le bouton ANALYSE
+    connect(mTools->addAction("Mesures..."), &QAction::triggered, this, &MainWindow::openMeasure);    // v32 : comme le bouton MESURE
+
+    // v32 : masquer le panneau des mesures (amplis, hydrophones, temperatures) et le terminal pour agrandir les graphes
+    auto* mView = menuBar()->addMenu("Affichage");
+    m_actSide = mView->addAction("Panneau des mesures (amplis, hydrophones, températures)"); m_actSide->setCheckable(true); m_actSide->setShortcut(QKeySequence("F9"));
+    m_actLog = mView->addAction("Terminal (journal en bas)"); m_actLog->setCheckable(true); m_actLog->setShortcut(QKeySequence("F10"));
+    mView->addSeparator();
+    auto* actBig = mView->addAction("Graphes en grand (masque les deux)"); actBig->setShortcut(QKeySequence("F11"));
+    connect(m_actSide, &QAction::toggled, this, [this](bool on) { setPanelsVisible(on, ui->logView->isVisible()); });
+    connect(m_actLog, &QAction::toggled, this, [this](bool on) { setPanelsVisible(ui->sidebar->isVisible(), on); });
+    connect(actBig, &QAction::triggered, this, [this]() { const bool any = ui->sidebar->isVisible() || ui->logView->isVisible(); setPanelsVisible(!any, !any); });
+
+    auto* mHelp = menuBar()->addMenu("Aide");
+    connect(mHelp->addAction("◐  Thème clair / sombre"), &QAction::triggered, this, &MainWindow::toggleTheme);
+    mHelp->addSeparator();
+    connect(mHelp->addAction("À propos..."), &QAction::triggered, this, &MainWindow::showAbout);
+
+    auto* tb = addToolBar("main");
+    tb->setMovable(false);
+    auto* logoLbl = new QLabel("  ACOUSTIMETER v61  ");   // v56 : numero de version visible
+    logoLbl->setStyleSheet("color:#00d4ff;font-size:16px;font-weight:bold;letter-spacing:2px;");
+    tb->addWidget(logoLbl); tb->addSeparator();
+
+    m_niBadge = new QLabel(); m_niBadge->setTextFormat(Qt::RichText);
+    tb->addWidget(m_niBadge); tb->addSeparator();
+
+    m_ledLabel = new QLabel("●"); m_ledLabel->setStyleSheet("color:#444c56;font-size:16px;"); m_ledLabel->setFixedWidth(22);
+    tb->addWidget(m_ledLabel);
+
+    m_acqButton = new QPushButton("▶  ACQUISITION"); m_acqButton->setProperty("cssClass", "primary");
+    m_acqButton->setFixedHeight(30); m_acqButton->setMinimumWidth(150);
+    connect(m_acqButton, &QPushButton::clicked, this, &MainWindow::toggleAcquisition);
+    tb->addWidget(m_acqButton);
+
+    m_emitButton = new QPushButton("▶  DÉMARRER ÉMISSION"); m_emitButton->setProperty("cssClass", "connect");
+    m_emitButton->setFixedHeight(30); m_emitButton->setMinimumWidth(190);
+    connect(m_emitButton, &QPushButton::clicked, this, &MainWindow::toggleEmission);
+    tb->addWidget(m_emitButton);
+    // v50 : « Démarrer émission » lance TOUS les amplis configurés (classe D : PXIe-6537, classe AB : PXIe-5413 ao0/ao1)
+    m_noAmpCheck = new QCheckBox("Sans ampli");          // v52 : libelle court (la barre masquait Config et Mesure)
+    m_noAmpCheck->setStyleSheet("QCheckBox{color:#ffb347;margin-left:4px;margin-right:4px;}");
+    m_noAmpCheck->setToolTip("Test à l’oscilloscope SANS ampli sous tension.\nÀ ne cocher que si AUCUN ampli de puissance n’est alimenté : la surveillance thermique (PXIe-4353) est ignorée pour l’émission.\nLe choix est mémorisé.");
+    m_noAmpCheck->setChecked(QSettings().value("emission/sansAmpli", true).toBool());   // v53 : coche par defaut
+    connect(m_noAmpCheck, &QCheckBox::toggled, this, [this](bool on) {
+        QSettings().setValue("emission/sansAmpli", on);
+        appendLog(on ? "warn" : "info", on ? "Émission : mode test oscilloscope SANS ampli sous tension (surveillance thermique ignorée)" : "Émission : surveillance thermique de nouveau exigée"); });
+    tb->addWidget(m_noAmpCheck);
+
+    // v59 : bouton « ARRÊT D'URGENCE » retire de l'ecran Supervision (reste dans le menu Acquisition)
+    m_recButton = new QPushButton; m_recButton->setFixedHeight(30); m_recButton->setMinimumWidth(150);      // SAVE-TRIG
+    connect(m_recButton, &QPushButton::clicked, this, [this]() {
+        if (m_rec || m_recArmed) { stopRecordingNow(m_rec ? QString("arrêt manuel") : QString("armement annulé")); return; }
+        openTrigMenu(); });                                       // v62 : reglages du declenchement, puis « Armer »
+    m_recManuButton = new QPushButton; m_recManuButton->setFixedHeight(30); m_recManuButton->setMinimumWidth(150);    // SAVE-MANU
+    connect(m_recManuButton, &QPushButton::clicked, this, [this]() {
+        if (m_rec || m_recArmed) { stopRecordingNow(m_rec ? QString("arrêt manuel") : QString("armement annulé")); return; }
+        m_cfg.rec = m_configWindow ? m_configWindow->config().rec : m_cfg.rec;
+        m_recManual = true; startRecordingNow("manuel"); });
+    tb->addWidget(m_recManuButton); tb->addWidget(m_recButton); tb->addSeparator();
+    updateRecButton();
+
+    auto* spacer = new QWidget(); spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    tb->addWidget(spacer);
+
+    m_bigBtn = new QPushButton("⛶  GRAPHES"); m_bigBtn->setCheckable(true); m_bigBtn->setFixedHeight(30);
+    m_bigBtn->setToolTip("Masque le panneau des mesures et le terminal pour agrandir les graphes (F11).\nAffichage › … pour les masquer séparément (F9, F10).");
+    connect(m_bigBtn, &QPushButton::clicked, this, [this](bool big) { setPanelsVisible(!big, !big); });
+    tb->addWidget(m_bigBtn);
+    auto* themeBtn = new QPushButton("◐"); themeBtn->setObjectName("themeBtn"); themeBtn->setFixedWidth(34);
+    connect(themeBtn, &QPushButton::clicked, this, &MainWindow::toggleTheme);
+    tb->addWidget(themeBtn); tb->addSeparator();
+
+    auto* anaBtn = new QPushButton("📈  ANALYSE"); anaBtn->setFixedHeight(30); anaBtn->setMinimumWidth(100);
+    anaBtn->setToolTip("Ouvre la fenêtre d'analyse : courbes des voies enregistrées (.bin) ou en direct, avec le signal WAV de la configuration");
+    connect(anaBtn, &QPushButton::clicked, this, &MainWindow::openReplay);
+    tb->addWidget(anaBtn);
+    auto* mesBtn = new QPushButton("📏  MESURE"); mesBtn->setFixedHeight(30); mesBtn->setMinimumWidth(100);
+    mesBtn->setToolTip("Mesures du transducteur (TVR, TPR, Urms, Irms, cos φ), d'après la configuration");
+    connect(mesBtn, &QPushButton::clicked, this, &MainWindow::openMeasure);
+    tb->addWidget(mesBtn);
+    auto* dbBtn = new QPushButton("🗄  BASE"); dbBtn->setFixedHeight(30); dbBtn->setMinimumWidth(90);      // v59
+    dbBtn->setToolTip("Gestion de la base (Test.db) : sondes, hydrophones, amplis…");
+    connect(dbBtn, &QPushButton::clicked, this, &MainWindow::openDbManager);
+    tb->addWidget(dbBtn);
+    auto* cfgBtn = new QPushButton("⚙  CONFIG"); cfgBtn->setProperty("cssClass", "primary");
+    cfgBtn->setFixedHeight(30); cfgBtn->setMinimumWidth(100);
+    connect(cfgBtn, &QPushButton::clicked, this, &MainWindow::openConfig);
+    tb->addWidget(cfgBtn); tb->addSeparator();
+
+    m_ledTimer = new QTimer(this);
+    connect(m_ledTimer, &QTimer::timeout, this, &MainWindow::blinkLed);
+}
+
+void MainWindow::updateNiBadge()
+{
+    if (m_connConfig.offline || !m_hw->online())
+        m_niBadge->setText("<span style='color:#ff4444;font-weight:bold'>  NI : HORS LIGNE  </span>");
+    else
+        m_niBadge->setText(QString("<span style='color:#00e676;font-weight:bold'>  NI : %1 carte(s) — données réelles  </span>").arg(m_hw->devices().size()));
+}
+
+void MainWindow::setButtonRunning(QPushButton* b, bool running, const QString& idle, const QString& busy)
+{
+    if (running) {
+        b->setText(busy);
+        b->setStyleSheet("background:#1a0000;border:1px solid #ff4444;color:#ff4444;font-size:14px;font-weight:bold;min-height:30px;border-radius:2px;");
+    } else {
+        b->setText(idle); b->setStyleSheet("");
+        b->style()->unpolish(b); b->style()->polish(b);
+    }
+}
+
+// ----------------------------------------------------------------------------- acquisition / emission
+void MainWindow::toggleAcquisition()
+{
+    if (m_hw->acquiring()) {
+        m_hw->stopAcquisition(); recEvent("acquisition_off");
+        setButtonRunning(m_acqButton, false, "▶  ACQUISITION", "");
+        m_pHydro->clearData(); m_spectro->clearData();
+    } else {
+        if (m_connConfig.offline || !m_hw->online()) { appendLog("err", "Acquisition impossible : aucune carte NI"); return; }
+        m_hw->startAcquisition();
+        if (m_hw->acquiring()) { setButtonRunning(m_acqButton, true, "", "■  ARRÊTER ACQUISITION"); recEvent("acquisition_on"); }
+    }
+}
+
+void MainWindow::toggleEmission()
+{
+    if (m_hw->emitting() || m_supAbOn || m_supAbPending) {           // arret de tout ce qui a ete lance
+        if (m_hw->emitting()) m_hw->stopEmission();
+        if (m_supAbOn || m_supAbPending) { if (!m_connConfig.offline) m_hw->stopFgen("bouton Arrêter émission"); m_supAbOn = m_supAbPending = false; recEvent("emission_off"); }
+        m_supEmitAmps.clear(); updateEmitButton(); refreshSidebarStatus(); return;
+    }
+    // v50 : tous les amplis configurés -- classe D sur la PXIe-6537 (trames combinées), classe AB sur le PXIe-5413 (ao0 / ao1)
+    QString err;
+    if (!startEmissionFor({}, &err)) appendLog("err", "Émission impossible : " + err);
+}
+
+// v58 : emission d'un ensemble d'amplis (vide = tous) -- utilise par « Démarrer émission » et par les scenarios
+bool MainWindow::startEmissionFor(const QSet<int>& only, QString* errOut)
+{
+    const bool bypass = m_noAmpCheck && m_noAmpCheck->isChecked();
+    QVector<quint32> words; double clk = 0; QString err; QList<ConfigWindow::AbOutput> ab;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool okD = m_configWindow->buildMliLines(&words, &clk, &err, true, only);
+    const bool okAB = okD && m_configWindow->buildAnalogOutputs(&ab, &err, only);
+    QApplication::restoreOverrideCursor();
+    if (!okD || !okAB) { *errOut = err; return false; }
+    if (words.isEmpty() && ab.isEmpty()) { *errOut = "aucun ampli configuré (choisissez la classe AB ou D de chaque ampli)."; return false; }
+    if (m_connConfig.offline) { *errOut = "mode hors ligne"; return false; }
+    if (bypass) appendLog("warn", "Émission en mode TEST OSCILLO SANS AMPLI SOUS TENSION : surveillance thermique ignorée");
+    m_supEmitAmps.clear();
+    for (const auto& a : m_cfg.amplifiers) if (only.isEmpty() || only.contains(a.id)) m_supEmitAmps << a.id;
+    QStringList what;
+    if (!words.isEmpty()) {
+        appendLog("info", QString("Émission classe D : %1 échantillons à %2 MHz envoyés à la PXIe-6537").arg(words.size()).arg(clk / 1e6, 0, 'g', 6));
+        m_hw->startLines(words, clk, bypass); noteMli(words, clk); what << "classe D (6537)";
+    }
+    if (ab.size() == 1) {
+        const auto& o = ab.first();
+        appendLog("info", QString("Émission classe AB : ampli %1 sur ao%2 (±%3 V crête, %4)").arg(o.amp).arg(o.channel).arg(o.peak, 0, 'g', 5).arg(o.highZ ? "charge à vide" : "50 Ω"));
+        m_supAbPending = true; m_hw->startFgen(o.x, o.fs, o.channel, o.highZ, o.peak, bypass); what << QString("AB ampli %1 (ao%2)").arg(o.amp).arg(o.channel);
+    } else if (ab.size() == 2) {
+        // deux voies : meme cadence pour la carte -> reechantillonnage lineaire a la cadence la plus haute
+        const ConfigWindow::AbOutput& a0 = ab[0].channel == "0" ? ab[0] : ab[1];
+        const ConfigWindow::AbOutput& a1 = ab[0].channel == "0" ? ab[1] : ab[0];
+        const double fs = std::max(a0.fs, a1.fs);
+        auto rs = [fs](const QVector<float>& x, double f0) {
+            if (std::abs(f0 - fs) < 1e-9 * fs || x.size() < 2) return x;
+            const int m = std::max(2, int(std::lround(x.size() * fs / f0))); QVector<float> y(m);
+            for (int j = 0; j < m; ++j) { const double t = j * f0 / fs; const int n0 = int(x.size()); const int k = std::min(int(t), n0 - 1), k1 = (k + 1) % n0; const double w = t - k; y[j] = float(x[k] * (1 - w) + x[k1] * w); }
+            return y; };
+        appendLog("info", QString("Émission classe AB : ampli %1 sur ao0 et ampli %2 sur ao1, cadence commune %3 Hz").arg(a0.amp).arg(a1.amp).arg(fs, 0, 'g', 7));
+        m_supAbPending = true; m_hw->startFgenDual(rs(a0.x, a0.fs), rs(a1.x, a1.fs), fs, a0.highZ, a1.highZ, a0.peak, a1.peak, bypass);
+        what << QString("AB amplis %1 (ao0) et %2 (ao1)").arg(a0.amp).arg(a1.amp);
+    }
+    recEvent("mli_play", "Démarrer émission : " + what.join(" + "));
+    updateEmitButton();
+    startMeasures();
+    return true;
+}
+
+// v58 : MLI pilotees par un scenario. Les amplis classe D partagent la PXIe-6537 : on reemet l'ensemble des amplis actifs.
+bool MainWindow::scenarioMli(int amp, const QString& action, QString* err)
+{
+    if (action == "demarrer_mli" || action == "reprendre_mli") m_scenAmps << amp; else m_scenAmps.remove(amp);
+    if (m_hw->emitting()) m_hw->stopEmission();
+    if (m_supAbOn || m_supAbPending) { if (!m_connConfig.offline) m_hw->stopFgen("scénario"); m_supAbOn = m_supAbPending = false; }
+    m_supEmitAmps.clear();
+    if (m_scenAmps.isEmpty()) { updateEmitButton(); refreshSidebarStatus(); appendLog("info", QString("Scénario : MLI ampli %1 — %2").arg(amp).arg(action)); return true; }
+    const bool ok = startEmissionFor(m_scenAmps, err);
+    if (ok) appendLog("info", QString("Scénario : MLI ampli %1 — %2 (amplis émis : %3)").arg(amp).arg(action)
+                                  .arg([this]() { QStringList l; for (int a : m_scenAmps) l << QString::number(a); return l.join(", "); }()));
+    return ok;
+}
+
+void MainWindow::updateEmitButton()
+{
+    setButtonRunning(m_emitButton, m_hw->emitting() || m_supAbOn || m_supAbPending, "▶  DÉMARRER ÉMISSION", "■  ARRÊTER ÉMISSION");
+}
+
+void MainWindow::startMeasures()
+{
+    if (m_hw->scopeRunning() || m_cfg.scope.isEmpty()) { if (m_scopeAct && m_cfg.scope.isEmpty()) m_scopeAct->setChecked(false); return; }
+    m_hw->startScope(m_connConfig.offline);
+}
+void MainWindow::stopMeasures() { m_hw->stopScope(); }
+
+void MainWindow::emergencyStop()
+{
+    m_hw->emergencyStop();       // coupe aussi la sortie analogique PXIe-5413
+    m_supAbOn = m_supAbPending = false; m_supEmitAmps.clear(); updateEmitButton();
+    stopMeasures();
+    setButtonRunning(m_acqButton, false, "▶  ACQUISITION", "");
+    appendLog("err", "ARRÊT D'URGENCE déclenché par l'opérateur");
+}
+
+void MainWindow::onEmissionState(bool on)
+{
+    updateEmitButton();
+    if (!on && !m_supAbOn) m_supEmitAmps.clear();
+    if (on) resetMeasureValues();
+    recEvent(on ? "emission_on" : "emission_off");
+    if (on) m_ledTimer->start(500);
+    else { m_ledTimer->stop(); m_ledLabel->setStyleSheet("color:#444c56;font-size:16px;"); }
+    refreshSidebarStatus();
+}
+
+void MainWindow::blinkLed()
+{
+    m_ledOn = !m_ledOn;
+    m_ledLabel->setStyleSheet(m_ledOn ? "color:#00e676;font-size:16px;" : "color:#444c56;font-size:16px;");
+}
+
+void MainWindow::onAmpVoieToggled(int id, bool on) { m_hw->setAmpActive(id, on); refreshSidebarStatus(); }
+
+void MainWindow::onMliGenerated(int id, bool ok, const QString& msg, const QVector<quint8>& pv)
+{
+    appendLog(ok ? "ok" : "err", QString("Amp %1 : %2").arg(id).arg(msg));
+    if (m_configWindow) m_configWindow->setMliResult(id, ok, msg, pv);
+    refreshSidebarStatus();
+}
+
+void MainWindow::applyTempLimit()
+{
+    const double lim = QSettings().value("hw/tempLimit", 80.0).toDouble();
+    m_hw->setTempLimit(lim); for (auto* p : m_pTop) if (p) p->setLimit(lim);
+}
+
+// ----------------------------------------------------------------------------- materiel -> IHM
+void MainWindow::onDevicesDetected(const QVector<NiDevice>&) { updateNiBadge(); }
+
+static void clearLayout(QLayout* l)
+{
+    while (l->count() > 0) {
+        QLayoutItem* it = l->takeAt(0);
+        if (auto* w = it->widget()) { w->hide(); w->deleteLater(); delete it; }
+        else if (auto* sub = it->layout()) { clearLayout(sub); delete sub; }     // un QLayout est lui-meme l'item : ne pas le supprimer deux fois
+        else delete it;
+    }
+}
+
+void MainWindow::onChannelsConfigured() { rebuildMeasureCards(); }
+
+// Cartes "Temperatures / Tensions / Courants" : une ligne par voie configuree (nom + valeur),
+// et pour tension / courant une seconde ligne min / max, comme les cartes Amplis et Hydrophones.
+void MainWindow::rebuildMeasureCards()
+{
+    clearLayout(m_tempLayout); clearLayout(m_voltLayout); clearLayout(m_currLayout);
+    m_meas.clear();
+    auto fill = [&](QVBoxLayout* lay, const QStringList& labels, const QString& unit, bool withRange, const QString& none) {
+        for (const QString& name : labels) {
+            auto* row = new QVBoxLayout(); row->setSpacing(0);
+            auto* top = new QHBoxLayout();
+            MeasRow r; r.unit = unit;
+            r.name = new QLabel(name); r.name->setStyleSheet("font-size:13px;color:#8b949e;");
+            r.value = new QLabel("—"); r.value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            r.value->setStyleSheet("font-weight:bold;font-size:13px;color:#8b949e;");
+            top->addWidget(r.name); top->addWidget(r.value); row->addLayout(top);
+            if (withRange) {
+                r.range = new QLabel("min —   max —"); r.range->setAlignment(Qt::AlignRight);
+                r.range->setStyleSheet("font-size:11px;color:#6e7681;"); row->addWidget(r.range);
+            }
+            lay->addLayout(row); m_meas[name] = r;
+        }
+        if (labels.isEmpty()) { auto* l = new QLabel(none); l->setStyleSheet("color:#6e7681;"); lay->addWidget(l); }
+    };
+    fill(m_tempLayout, m_hw->tempLabels(), "°C", false, "aucune sonde");
+    fill(m_voltLayout, m_hw->voltLabels(), "V",  true,  "aucune voie");
+    fill(m_currLayout, m_hw->currLabels(), "A",  true,  "aucune voie");
+    rebuildPanelSources();                                    // listes de voies des panneaux de supervision
+}
+
+void MainWindow::resetMeasureValues()      // min / max repartent de zero a chaque demarrage de l'emission
+{
+    for (auto it = m_meas.begin(); it != m_meas.end(); ++it)
+        if (it->range) { it->range->setProperty("mn", QVariant()); it->range->setProperty("mx", QVariant()); it->range->setText("min —   max —"); }
+}
+
+void MainWindow::onTemperature(const QString& label, double c)
+{
+    for (auto* p : m_pTop) if (p) p->pushValue(label, c);
+    auto it = m_meas.find(label);
+    if (it != m_meas.end()) {
+        const double lim = QSettings().value("hw/tempLimit", 80.0).toDouble();
+        const QString col = c >= lim ? "#ff4444" : c >= 0.85 * lim ? "#ffaa00" : "#00e676";
+        it->value->setText(QString("%1 °C").arg(c, 0, 'f', 1));
+        it->value->setStyleSheet(QString("font-weight:bold;font-size:13px;color:%1;").arg(col));
+    }
+    { const float f = float(c); const double fs = m_cfg.amplifiers.isEmpty() ? 1.0 : m_cfg.amplifiers.first().tempAcqFreq;
+      checkChannelTrigger(label, &f, 1); recAppend("Température", label, "°C", fs, &f, 1); feedReplay("Température", label, "°C", fs, &f, 1); }
+    m_history.push_back({QDateTime::currentMSecsSinceEpoch(), label, 'T', c});
+    if (m_history.size() > 200000) m_history.erase(m_history.begin(), m_history.begin() + 10000);
+}
+
+void MainWindow::onSlow(const QString& label, double v, QChar kind)
+{
+    for (auto* p : m_pTop) if (p) p->pushValue(label, v);       // moyennes par seconde : affichage en defilement
+    { const float f = float(v); const QString g = kind == 'V' ? "Tension" : "Courant", u = kind == 'V' ? "V" : "A";
+      checkChannelTrigger(label, &f, 1); recAppend(g, label, u, 1.0, &f, 1); feedReplay(g, label, u, 1.0, &f, 1); }
+    m_history.push_back({QDateTime::currentMSecsSinceEpoch(), label, kind, v});
+    if (m_history.size() > 200000) m_history.erase(m_history.begin(), m_history.begin() + 10000);
+}
+
+void MainWindow::onSlowStats(const QString& label, double mean, double vmin, double vmax, QChar kind, double rms)
+{
+    auto it = m_meas.find(label);
+    if (it == m_meas.end()) return;
+    // min / max cumules depuis le dernier demarrage ; la valeur affichee est la moyenne du dernier bloc
+    MeasRow& r = it.value();
+    const QString u = r.unit;
+    bool ok1 = false, ok2 = false;
+    double curMin = r.range ? r.range->property("mn").toDouble(&ok1) : 0, curMax = r.range ? r.range->property("mx").toDouble(&ok2) : 0;
+    if (!ok1 || vmin < curMin) curMin = vmin;
+    if (!ok2 || vmax > curMax) curMax = vmax;
+    // v34 : valeur efficace vraie (avant : moyenne, qui vaut ~0 pour un signal alternatif)
+    auto fmt = [](double v) { const double a = std::abs(v); return QString::number(v, 'f', a >= 100 ? 1 : a >= 1 ? 3 : a >= 0.01 ? 4 : 6); };
+    r.value->setText(QString("%1 %2").arg(fmt(rms), u));
+    r.value->setToolTip(QString("Valeur efficace du dernier bloc : %1 %2\nMoyenne (continu) : %3 %2\nCrête-crête : %4 %2").arg(fmt(rms), u, fmt(mean), fmt(vmax - vmin)));
+    r.value->setStyleSheet(QString("font-weight:bold;font-size:13px;color:%1;").arg(kind == 'V' ? "#00d4ff" : "#c792ea"));
+    if (r.range) {
+        r.range->setProperty("mn", curMin); r.range->setProperty("mx", curMax);
+        r.range->setText(QString("valeur efficace · moy %1 · pp %2").arg(fmt(mean), fmt(vmax - vmin)));
+        r.range->setToolTip(QString("Depuis le démarrage : min %1 %3, max %2 %3").arg(fmt(curMin), fmt(curMax), u));
+    }
+}
+
+void MainWindow::onAcoustic(const QString& key, const QVector<double>& v, double fs)
+{
+    m_lastData[key] = QDateTime::currentMSecsSinceEpoch();
+    m_pHydro->pushBlock(key, v, fs); m_spectro->push(key, v, fs);
+    if (m_rec || m_replay || m_recArmed) {
+        QVector<float> f(v.size()); for (int i = 0; i < v.size(); ++i) f[i] = float(v[i]);
+        const QString name = "Hydro " + key.mid(1);
+        checkChannelTrigger(name, f.constData(), f.size());
+        recAppend("Hydrophone", name, "V", fs, f.constData(), f.size()); feedReplay("Hydrophone", name, "V", fs, f.constData(), f.size());
+    }
+}
+
+void MainWindow::onSaturation(const QString& key, bool over)
+{
+    if (over && !m_sat.value(key)) appendLog("err", "SATURATION > 95 % de la dynamique : " + key.toUpper());
+    m_sat[key] = over;
+}
+
+void MainWindow::onHwError(const QString& text)
+{
+    appendLog("err", text);
+    updateNiBadge();
+    if (!m_hw->acquiring()) setButtonRunning(m_acqButton, false, "▶  ACQUISITION", "");
+}
+
+void MainWindow::watchdog() { refreshSidebarStatus(); }
+
+// ----------------------------------------------------------------------------- configuration
+void MainWindow::onConfigChanged(const SystemConfig& cfg)
+{
+    m_cfg = cfg; m_cfg.connection = m_connConfig;
+    if (m_hw->acquiring()) { m_hw->stopAcquisition(); setButtonRunning(m_acqButton, false, "▶  ACQUISITION", ""); appendLog("warn", "Configuration modifiée : acquisition arrêtée, relancer ACQUISITION"); }
+    if (m_hw->emitting())  { m_hw->stopEmission(); appendLog("warn", "Configuration modifiée : émission arrêtée"); }
+    m_hw->stopFgen("configuration modifiée");
+    rebuildVoieBar(); rebuildSidebarLists(); refreshSidebarStatus();
+    if (m_measure) m_measure->setConfig(m_cfg);
+    appendLog("ok", QString("Configuration appliquée : %1 hydrophone(s), %2 amplificateur(s)").arg(cfg.hydrophones.size()).arg(cfg.amplifiers.size()));
+    if (!m_connConfig.offline) { m_hw->applyConfig(m_cfg); startMeasures(); }      // mesures V / I en continu (1 lecture / s) des la validation
+    else m_hw->applyConfigOffline(m_cfg);
+}
+
+void MainWindow::openConfig()
+{
+    m_configWindow->show(); m_configWindow->raise(); m_configWindow->activateWindow();
+}
+
+// v59 : au lancement, la Supervision (plein ecran) et la Configuration (au premier plan) sont affichees ensemble
+void MainWindow::showConfigAtStart(QScreen* screen)
+{
+    if (screen) m_configWindow->setGeometry(screen->availableGeometry());   // v63 : place sur l'ecran du PC avant d'agrandir
+    m_configWindow->showMaximized(); m_configWindow->raise(); m_configWindow->activateWindow();
+}
+
+// v59 : Gestion de la base, deplacee de la Configuration vers la Supervision (bouton BASE, menu Outils)
+void MainWindow::openDbManager()
+{
+    if (!m_configWindow || !m_configWindow->dbManagerPage()) return;
+    if (!m_dbDlg) {
+        m_dbDlg = new QDialog(this, Qt::Window);
+        m_dbDlg->setWindowTitle("ACOUSTIMETER — Gestion de la base");
+        m_dbDlg->setStyleSheet(StyleManager::instance().configStyleSheet());
+        auto* l = new QVBoxLayout(m_dbDlg); l->setContentsMargins(8, 8, 8, 8);
+        l->addWidget(m_configWindow->dbManagerPage());           // la page change de parent (elle a sa propre zone defilante)
+        m_dbDlg->resize(1100, 780);
+    }
+    m_configWindow->dbManagerPage()->reload();
+    m_dbDlg->show(); m_dbDlg->raise(); m_dbDlg->activateWindow();
+}
+
+void MainWindow::toggleTheme()
+{
+    auto& sm = StyleManager::instance();
+    sm.setTheme(sm.isDark() ? StyleManager::Light : StyleManager::Dark);
+    setStyleSheet(sm.mainStyleSheet());
+    if (m_configWindow) m_configWindow->setStyleSheet(sm.configStyleSheet());
+    if (m_dbDlg) m_dbDlg->setStyleSheet(sm.configStyleSheet());     // v59
+    update();
+}
+
+// ----------------------------------------------------------------------------- barre des voies
+// v20 : barre HYDROS / AMPLIS / Fs / Porteuse retiree de la Supervision (elle ne servait qu'a masquer des courbes).
+void MainWindow::setupVoieBar() { ui->voieBar->hide(); }
+
+void MainWindow::rebuildVoieBar()
+{
+    if (ui->voieBar->isHidden()) return;
+    auto* layout = qobject_cast<QHBoxLayout*>(ui->voieBar->layout());
+    while (layout->count() > 0) { auto* it = layout->takeAt(0); if (auto* w = it->widget()) w->deleteLater(); delete it; }
+    m_voieBtns.clear();
+    auto addLbl = [&](const QString& t) { auto* l = new QLabel(t); l->setStyleSheet("color:#6e7681;font-size:13px;font-weight:bold;"); layout->addWidget(l); };
+    auto addBtn = [&](const QString& key, const QString& label) {
+        const QColor qc = GraphWidget::colorFor(key);
+        const QString color = qc.name();
+        const QString bgChecked = QString("rgba(%1,%2,%3,40)").arg(qc.red()).arg(qc.green()).arg(qc.blue());
+        auto* btn = new QPushButton(label); btn->setCheckable(true);
+        btn->setChecked(m_voies.value(key, true));
+        btn->setFixedHeight(26); btn->setMinimumWidth(44);
+        btn->setStyleSheet(QString("QPushButton{border:1px solid %1;color:%1;background:transparent;font-size:13px;font-weight:bold;border-radius:2px;padding:2px 8px;}"
+                                   "QPushButton:checked{background:%2;}QPushButton:!checked{color:#444c56;border-color:#444c56;}").arg(color, bgChecked));
+        btn->setProperty("voieKey", key);
+        connect(btn, &QPushButton::toggled, this, &MainWindow::onToggleVoie);
+        layout->addWidget(btn); m_voieBtns[key] = btn;
+    };
+    auto addSep = [&]() { auto* s = new QFrame(); s->setFrameShape(QFrame::VLine); s->setStyleSheet("color:#30363d;"); layout->addWidget(s); };
+    if (m_cfg.hydrophones.isEmpty() && m_cfg.amplifiers.isEmpty()) {
+        addLbl("Aucune voie : ouvrir CONFIG puis VALIDER"); layout->addStretch(); return;
+    }
+    addLbl("HYDROS :"); for (const auto& h : m_cfg.hydrophones) addBtn(QString("h%1").arg(h.id), QString("H%1").arg(h.id));
+    addSep();
+    addLbl("AMPLIS :"); for (const auto& a : m_cfg.amplifiers)  addBtn(QString("a%1").arg(a.id), QString("A%1").arg(a.id));
+    addSep();
+    const double fs = m_cfg.hydrophones.isEmpty() ? 0 : m_cfg.hydrophones.first().sampleRate;
+    const double mli = m_cfg.amplifiers.isEmpty() ? 0 : m_cfg.amplifiers.first().carrierFreq;
+    auto* info = new QLabel(QString("Fs <span style='color:#00d4ff;font-weight:bold'>%1 kHz</span> &nbsp;|&nbsp; Porteuse MLI <span style='color:#00e676;font-weight:bold'>%2 kHz</span>")
+                            .arg(fs / 1000.0, 0, 'f', 1).arg(mli / 1000.0, 0, 'f', 1));
+    info->setTextFormat(Qt::RichText); info->setStyleSheet("font-size:13px;color:#8b949e;");
+    layout->addWidget(info); layout->addStretch();
+}
+
+void MainWindow::onToggleVoie()
+{
+    auto* btn = qobject_cast<QPushButton*>(sender()); if (!btn) return;
+    const QString key = btn->property("voieKey").toString(); const bool on = btn->isChecked();
+    m_voies[key] = on;
+    (void)key; (void)on;
+}
+
+// ----------------------------------------------------------------------------- graphes / barre laterale
+void MainWindow::setupCharts()
+{
+    auto* grid = qobject_cast<QGridLayout*>(ui->chartsContainer->layout());
+    auto makeBox = [](const QString& title, QWidget* gw) {
+        auto* box = new QGroupBox(title);
+        auto* l = new QVBoxLayout(box); l->setContentsMargins(4, 18, 4, 4); l->addWidget(gw); return box; };
+    // v21 : Signal U/I ou temperature — 1 | Signal U/I ou temperature — 2
+    //       FFT hydrophones               | Spectrogramme (hydrophones choisis, une bande chacun)
+    for (int i = 0; i < 2; ++i) {
+        m_pTop[i] = new ScopePanel(ScopePanel::Mixed, QString("Signal U/I ou température — %1").arg(i + 1), this);
+        m_pTop[i]->setLimit(QSettings().value("hw/tempLimit", 80.0).toDouble());
+        connect(m_pTop[i], &ScopePanel::timingChanged, this, &MainWindow::applyScopeTiming);
+        connect(m_pTop[i], &ScopePanel::rangeRequested, this, &MainWindow::onScopeRangeRequested);   // v60
+    }
+    m_pHydro = new ScopePanel(ScopePanel::Hydro, "Hydrophones — temporel / FFT", this);
+    m_spectro = new SpectroWidget(this);
+    connect(m_pHydro, &ScopePanel::selectionChanged, this, [this](const QStringList& keys) {
+        QMap<QString, QColor> c; for (const QString& k : keys) c[k] = m_pHydro->colorOf(k);
+        m_spectro->setKeys(keys, c); });
+    grid->addWidget(m_pTop[0], 0, 0);
+    grid->addWidget(m_pTop[1], 0, 1);
+    grid->addWidget(m_pHydro, 1, 0);
+    grid->addWidget(makeBox("Spectrogramme — fréq. / temps", m_spectro), 1, 1);
+    grid->setRowStretch(0, 1); grid->setRowStretch(1, 1); grid->setColumnStretch(0, 1); grid->setColumnStretch(1, 1);
+    applyScopeTiming();
+}
+
+// Le 5108 n'a qu'une cadence : on prend la plus elevee demandee, et la duree qui satisfait les deux panneaux a cette cadence.
+void MainWindow::applyScopeTiming()
+{
+    double fs = 0; for (auto* p : m_pTop) if (p) fs = std::max(fs, p->wantedFs());
+    if (fs <= 0) fs = 100e3;                                    // aucune exigence : cadence de mesure par defaut
+    double ms = 0; for (auto* p : m_pTop) if (p) ms = std::max(ms, p->wantedBlockMs(fs));
+    if (ms <= 0) ms = 100;
+    m_hw->setScopeTiming(fs, ms);
+}
+
+// v60 : calibre d'une voie 5108 choisi dans la Supervision : enregistre dans la carte de sonde, puis lecture des voies relancee
+void MainWindow::onScopeRangeRequested(const QString& key, const QString& range)
+{
+    QString t = range; int e = 0; while (e < t.size() && (t[e].isDigit() || t[e] == '.' || t[e] == ',')) ++e;
+    bool ok = false; const double vpp = t.left(e).replace(',', '.').toDouble(&ok);
+    if (!ok || vpp <= 0 || !m_configWindow->setScopeRange(key, range)) { appendLog("err", QString("Calibre non appliqué à %1 : voie introuvable dans la configuration").arg(key)); return; }
+    for (auto& s : m_cfg.scope) if (s.label == key) s.rangeVpp = vpp;
+    for (auto* p : m_pTop) if (p) p->setProbeRange(key, vpp);
+    const bool wasRunning = m_hw->scopeRunning();
+    if (m_connConfig.offline) m_hw->applyConfigOffline(m_cfg); else m_hw->applyConfig(m_cfg);
+    if (wasRunning || !m_connConfig.offline) startMeasures();
+    appendLog("ok", QString("Calibre de %1 : %2 (lecture des voies relancée)").arg(key, range));
+}
+
+// Amplis et sondes proposes dans les panneaux : sondes de tension / courant (5108) et de temperature (4353) de chaque ampli.
+void MainWindow::rebuildPanelSources()
+{
+    QList<QPair<int, QString>> amps; QList<ProbeInfo> probes;
+    for (const auto& a : m_cfg.amplifiers) {
+        amps << qMakePair(a.id, QString("AMP %1").arg(a.id));
+        for (const auto& s : m_cfg.scope) if (s.amp == a.id) {
+            ProbeInfo pi{s.label, QString(), QString("CH%1").arg(s.ch), s.kind, a.id};
+            pi.rangeVpp = s.rangeVpp; pi.ranges = Module5108::ranges(s.impedanceOhm < 100 ? "50 Ω" : "1 MΩ");    // v60
+            probes << pi; }
+        for (int j = 0; j < a.tempProbeCount; ++j)
+            probes << ProbeInfo{HardwareManager::tempLabelFor(a, j), QString(), j < a.tempChannels.size() ? a.tempChannels[j] : QString(), QChar('T'), a.id};
+    }
+    for (auto* p : m_pTop) if (p) { p->setAmps(amps); p->setProbes(probes); }
+    QList<ProbeInfo> hydros;
+    for (const auto& h : m_cfg.hydrophones) hydros << ProbeInfo{QString("h%1").arg(h.id), QString("H%1").arg(h.id), QString("voie %1").arg(h.channel), QChar('H'), 0};
+    if (m_pHydro) m_pHydro->setProbes(hydros);
+}
+
+void MainWindow::setupSidebar()
+{
+    auto* scroll = new QScrollArea();
+    scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setStyleSheet("background:#161b22;border-left:1px solid #30363d;");
+    auto* container = new QWidget();
+    auto* layout = new QVBoxLayout(container);
+    layout->setSpacing(0); layout->setContentsMargins(0, 0, 0, 0);
+
+    auto addListBox = [&](const QString& title, QVBoxLayout*& inner) {
+        auto* box = new QGroupBox(title);
+        inner = new QVBoxLayout(box); inner->setSpacing(3); inner->setContentsMargins(8, 18, 8, 6);
+        layout->addWidget(box); };
+    addListBox("Amplificateurs", m_ampLayout);
+    addListBox("Hydrophones", m_hydroLayout);
+    addListBox("Températures", m_tempLayout);
+    addListBox("Tensions", m_voltLayout);
+    addListBox("Courants", m_currLayout);
+#ifdef ACOUSTIMETER_TRANSFO_ANALYSIS
+    addListBox("Analyse transformateur", m_transfoLayout);
+#endif
+
+    layout->addStretch();
+    scroll->setWidget(container);
+    auto* sl = qobject_cast<QVBoxLayout*>(ui->sidebar->layout());
+    ui->sidebar->setStyleSheet("background:#161b22;border-left:1px solid #30363d;");
+    sl->addWidget(scroll);
+    rebuildSidebarLists();
+    rebuildMeasureCards();
+}
+
+void MainWindow::rebuildSidebarLists()
+{
+    clearLayout(m_ampLayout); clearLayout(m_hydroLayout); m_stateLbl.clear();
+    auto addRow = [&](QVBoxLayout* lay, const QString& key, const QString& name) {
+        auto* hl = new QHBoxLayout();
+        auto* l = new QLabel(name); l->setStyleSheet("font-size:13px;color:#8b949e;");
+        auto* v = new QLabel("—"); v->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        hl->addWidget(l); hl->addWidget(v); lay->addLayout(hl); m_stateLbl[key] = v; };
+    for (const auto& a : m_cfg.amplifiers)  addRow(m_ampLayout,   QString("a%1").arg(a.id), QString("AMP %1").arg(a.id));
+    for (const auto& h : m_cfg.hydrophones) addRow(m_hydroLayout, QString("h%1").arg(h.id), QString("Hydro %1 (voie %2)").arg(h.id).arg(h.channel));
+    if (m_cfg.amplifiers.isEmpty())  { auto* l = new QLabel("aucun"); l->setStyleSheet("color:#6e7681;"); m_ampLayout->addWidget(l); }
+    if (m_cfg.hydrophones.isEmpty()) { auto* l = new QLabel("aucun"); l->setStyleSheet("color:#6e7681;"); m_hydroLayout->addWidget(l); }
+    rebuildTransfoCards();
+    rebuildPanelSources();
+}
+
+// ----------------------------------------------------------------------------- analyse transformateur (v18)
+void MainWindow::rebuildTransfoCards()
+{
+    if (!m_transfoLayout) return;
+    clearLayout(m_transfoLayout); m_tRows.clear(); m_tNotes.clear(); m_tLogged.clear();
+    bool any = false;
+    for (const auto& t : m_cfg.transfo) {
+        if (!t.enabled) continue;
+        any = true;
+        auto* head = new QLabel(QString("AMP %1").arg(t.amp)); head->setStyleSheet("font-weight:bold;font-size:13px;color:#00d4ff;margin-top:4px;");
+        m_transfoLayout->addWidget(head);
+        const QList<QPair<QString, QString>> rows{{"b", "B crête"}, {"ratio", "Rapport Vs/Vp"}, {"pp", "P primaire"}, {"ps", "P charge"}, {"pa", "P alimentation"},
+                                                  {"effT", "Rendement transfo"}, {"effG", "Rendement global"}, {"thd", "THD"}, {"f0", "Fondamentale"}};
+        for (const auto& r : rows) {
+            auto* row = new QVBoxLayout(); row->setSpacing(0);
+            auto* top = new QHBoxLayout();
+            auto* name = new QLabel(r.second); name->setStyleSheet("font-size:13px;color:#8b949e;");
+            TRow tr; tr.value = new QLabel("—"); tr.value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            tr.value->setStyleSheet("font-weight:bold;font-size:13px;color:#8b949e;");
+            top->addWidget(name); top->addWidget(tr.value); row->addLayout(top);
+            tr.sub = new QLabel(); tr.sub->setAlignment(Qt::AlignRight); tr.sub->setWordWrap(true); tr.sub->setStyleSheet("font-size:11px;color:#6e7681;");
+            tr.sub->setMinimumWidth(1); tr.sub->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);   // ne doit pas elargir le panneau
+            tr.sub->hide(); row->addWidget(tr.sub);
+            m_transfoLayout->addLayout(row); m_tRows[t.amp][r.first] = tr;
+        }
+        auto* notes = new QLabel(); notes->setWordWrap(true); notes->setStyleSheet("font-size:11px;color:#d29922;"); notes->hide();
+        notes->setMinimumWidth(1); notes->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        m_transfoLayout->addWidget(notes); m_tNotes[t.amp] = notes;
+    }
+    if (!any) { auto* l = new QLabel("désactivée (Configuration › Ampli › Analyse transformateur)"); l->setWordWrap(true); l->setStyleSheet("color:#6e7681;"); m_transfoLayout->addWidget(l); }
+}
+
+void MainWindow::resetTransfoValues()
+{
+    m_tLogged.clear();
+    for (auto& amp : m_tRows) for (auto& r : amp) { r.value->setText("—"); r.value->setStyleSheet("font-weight:bold;font-size:13px;color:#8b949e;"); r.sub->clear(); r.sub->hide(); }
+    for (auto* n : m_tNotes) { n->clear(); n->hide(); }
+}
+
+void MainWindow::onScopeBlocks(const QVector<ScopeBlock>& blocks)
+{
+    for (auto* p : m_pTop) if (p) for (const auto& b : blocks) p->pushBlock(b.label, b.x, b.fs, b.module);
+    QHash<QString, const ScopeBlock*> byLabel; for (const auto& b : blocks) byLabel[b.label] = &b;
+    auto num = [](double v, int d) { return std::isfinite(v) ? QString::number(v, 'f', d) : QString("—"); };
+    auto setRow = [](TRow& r, const QString& v, const QString& sub, const QString& color) {
+        r.value->setText(v); r.sub->setText(sub); r.sub->setVisible(!sub.isEmpty()); r.value->setStyleSheet(QString("font-weight:bold;font-size:13px;color:%1;").arg(color)); };
+    for (const auto& t : m_cfg.transfo) {
+        if (!t.enabled || !m_tRows.contains(t.amp)) continue;
+        Transfo::Input in; QStringList notes;
+        auto take = [&](const QString& label, Transfo::Channel* ch) {
+            if (label.isEmpty()) return;
+            const ScopeBlock* b = byLabel.value(label);
+            if (!b || b->x.isEmpty()) { notes << QString("Voie « %1 » non reçue du 5108.").arg(label); return; }
+            if (in.fs > 0 && std::abs(b->fs - in.fs) > 1e-6 * in.fs) { notes << QString("Voie « %1 » à une autre cadence : ignorée.").arg(label); return; }
+            in.fs = b->fs; *ch = {b->x.constData(), int(b->x.size()), b->module};
+        };
+        take(t.vp, &in.vp); take(t.ip, &in.ip); take(t.vs, &in.vs); take(t.is, &in.is); take(t.va, &in.va); take(t.ia, &in.ia);
+        Transfo::Params p; p.np = t.np; p.ns = t.ns; p.aeM2 = t.aeMm2 * 1e-6; p.bsat25 = t.bsat25mT * 1e-3; p.bsat100 = t.bsat100mT * 1e-3;
+        p.alertPct = t.alertPct; p.fFixedHz = t.fFixedHz; p.fMinHz = t.fMinHz; p.fMaxHz = t.fMaxHz;
+        const Transfo::Result r = Transfo::analyse(in, p);
+        notes << r.notes;
+        auto& rows = m_tRows[t.amp];
+        const QString cOk = "#00e676", cInfo = "#00d4ff", cWarn = "#ffaa00", cBad = "#ff4444", cNone = "#8b949e";
+
+        if (std::isfinite(r.bPeakT)) {
+            const QString col = r.level == 2 ? cBad : r.level == 1 ? cWarn : cOk;
+            QString sub = QString("%1 % de Bsat 100 °C · marge %2 mT").arg(num(r.use100Pct, 0), num(r.margin100T * 1e3, 0));
+            sub += QString("\nNp mini %1").arg(r.nMin100) + (std::isfinite(r.imbalanceMaxPct) ? QString(" · déséq. V·s %1 %").arg(num(r.imbalanceMaxPct, 2)) : QString());
+            setRow(rows["b"], QString("%1 mT").arg(r.bPeakT * 1e3, 0, 'f', 1), sub, col);
+        } else setRow(rows["b"], "—", "tension primaire requise", cNone);
+        if (std::isfinite(r.ratio))
+            setRow(rows["ratio"], num(r.ratio, 3), QString("Ns/Np %1 · écart %2 %").arg(num(r.ratioTheo, 3), num(r.ratioErrPct, 1))
+                   + (std::isfinite(r.phaseDeg) ? QString("\nphase %1°").arg(num(r.phaseDeg, 1)) : QString()), cInfo);
+        else setRow(rows["ratio"], "—", "V primaire et V secondaire requises", cNone);
+        auto watt = [&](double w) { return std::isfinite(w) ? QString("%1 W").arg(num(w, 2)) : QString("—"); };
+        setRow(rows["pp"], watt(r.pPri), std::isfinite(r.pPri) ? QString() : QString("V et I primaire, même module"), std::isfinite(r.pPri) ? QString("#c792ea") : cNone);
+        { QStringList s2; if (std::isfinite(r.pfSec)) s2 << QString("cos φ %1").arg(num(r.pfSec, 3));
+          if (std::isfinite(r.z1.real())) s2 << QString("Z1 %1 %2 j%3 Ω").arg(num(r.z1.real(), 1), r.z1.imag() < 0 ? "−" : "+", num(std::abs(r.z1.imag()), 1));
+          setRow(rows["ps"], watt(r.pSec), std::isfinite(r.pSec) ? s2.join(" · ") : QString("V et I charge, même module"), std::isfinite(r.pSec) ? QString("#c792ea") : cNone); }
+        setRow(rows["pa"], watt(r.pIn), std::isfinite(r.pIn) ? QString() : QString("V et I alimentation, même module"), std::isfinite(r.pIn) ? QString("#c792ea") : cNone);
+        setRow(rows["effT"], std::isfinite(r.effTransfoPct) ? QString("%1 %").arg(num(r.effTransfoPct, 1)) : QString("—"),
+               std::isfinite(r.effTransfoPct) ? QString("P charge / P primaire") : QString("P primaire et P charge requises"), std::isfinite(r.effTransfoPct) ? cInfo : cNone);
+        setRow(rows["effG"], std::isfinite(r.effGlobalPct) ? QString("%1 %").arg(num(r.effGlobalPct, 1)) : QString("—"),
+               std::isfinite(r.effGlobalPct) ? QString("P charge / P alimentation") : QString("alimentation et charge requises"), std::isfinite(r.effGlobalPct) ? cInfo : cNone);
+        setRow(rows["thd"], std::isfinite(r.thdPct) ? QString("%1 %").arg(num(r.thdPct, 2)) : QString("—"),
+               std::isfinite(r.thdPct) ? QString("%1, H2–H5").arg(r.thdOf) : QString(), std::isfinite(r.thdPct) ? cInfo : cNone);
+        setRow(rows["f0"], std::isfinite(r.f0) ? (r.f0 >= 1e3 ? QString("%1 kHz").arg(r.f0 / 1e3, 0, 'f', 3) : QString("%1 Hz").arg(r.f0, 0, 'f', 1)) : QString("—"),
+               QString("%1 · Fe %2 MS/s").arg(r.f0Source).arg(in.fs / 1e6, 0, 'g', 4), std::isfinite(r.f0) ? cInfo : cNone);
+
+        notes.removeDuplicates();
+        if (QLabel* nl = m_tNotes.value(t.amp)) { nl->setText(notes.join("\n")); nl->setVisible(!notes.isEmpty()); }
+        for (const QString& n : notes) {
+            QString key = n; key.remove(QRegularExpression("[-+0-9.,]"));            // meme note, chiffres differents : une seule ligne au journal
+            if (!m_tLogged[t.amp].contains(key)) { m_tLogged[t.amp] << key; appendLog("warn", QString("Analyse transfo AMP %1 : %2").arg(t.amp).arg(n)); } }
+        if (r.level == 2 && !m_tLogged[t.amp].contains("#bsat")) { m_tLogged[t.amp] << "#bsat"; appendLog("err", QString("Analyse transfo AMP %1 : B crête %2 mT au-delà de Bsat 100 °C (%3 mT) : risque de saturation du noyau").arg(t.amp).arg(r.bPeakT * 1e3, 0, 'f', 1).arg(t.bsat100mT, 0, 'f', 0)); }
+    }
+}
+
+void MainWindow::refreshSidebarStatus()
+{
+    auto set = [&](const QString& key, const QString& text, const QString& color) {
+        if (auto* l = m_stateLbl.value(key)) { l->setText(text); l->setStyleSheet(QString("font-weight:bold;font-size:13px;color:%1;").arg(color)); } };
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (const auto& a : m_cfg.amplifiers) {
+        const QString k = QString("a%1").arg(a.id);
+        if ((m_hw->emitting() || m_supAbOn) && (m_hw->isAmpActive(a.id) || m_supEmitAmps.contains(a.id))) set(k, "ÉMISSION", "#00e676");
+        else if (m_hw->isAmpActive(a.id))               set(k, "ACTIVÉE", "#00d4ff");
+        else if (m_hw->isMliReady(a.id))                set(k, "MLI PRÊTE", "#ffaa00");
+        else                                            set(k, "INACTIVE", "#8b949e");
+    }
+    for (const auto& h : m_cfg.hydrophones) {
+        const QString k = QString("h%1").arg(h.id);
+        if (!m_hw->acquiring())                                      set(k, "ARRÊTÉ", "#8b949e");
+        else if (now - m_lastData.value(k, 0) > STALE_MS)            set(k, "SANS SIGNAL", "#ff4444");
+        else if (m_sat.value(k))                                     set(k, "SATURÉ", "#ff4444");
+        else                                                         set(k, "ACQ", "#00e676");
+    }
+}
+
+// ----------------------------------------------------------------------------- journal / export / diagnostic
+void MainWindow::setupLogView() { ui->logView->setReadOnly(true); ui->logView->document()->setMaximumBlockCount(500); }
+
+void MainWindow::setPanelsVisible(bool side, bool log)
+{
+    ui->sidebar->setVisible(side); ui->logView->setVisible(log);
+    { QSignalBlocker a(m_actSide), b(m_actLog); m_actSide->setChecked(side); m_actLog->setChecked(log); }
+    if (m_bigBtn) { m_bigBtn->setChecked(!side && !log); m_bigBtn->setText(!side && !log ? "⛶  NORMAL" : "⛶  GRAPHES"); }
+    QSettings().setValue("ui/panneauMesures", side); QSettings().setValue("ui/terminal", log);
+}
+
+void MainWindow::appendLog(const QString& level, const QString& msg)
+{
+    const QString ts = QDateTime::currentDateTime().toString("hh:mm:ss");
+    const QString color = level == "ok" ? "#00e676" : level == "warn" ? "#ffaa00" : level == "info" ? "#00d4ff" : "#ff4444";
+    ui->logView->append(QString("<span style='color:#6e7681;font-size:12px'>%1</span>&nbsp;&nbsp;"
+                                "<span style='color:%2;font-size:13px'>%3</span>")
+                        .arg(ts, color, msg.toHtmlEscaped()));
+    QFile f(m_logPath);                         // journal persistant (un fichier par jour)
+    if (f.open(QIODevice::Append | QIODevice::Text)) {
+        QTextStream(&f) << QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm:ss") << " [" << level.toUpper() << "] " << msg << "\n";
+    }
+}
+
+void MainWindow::setupStatusBar()
+{
+    statusBar()->showMessage(m_connConfig.offline ? "HORS LIGNE — aucune donnée réelle"
+        : QString("Connecté — %1 · données réelles NI · journal : %2").arg(m_connConfig.chassis, m_logPath));
+}
+
+void MainWindow::exportCSV()
+{
+    if (m_history.empty()) { QMessageBox::information(this, "Export", "Aucune donnée à exporter (temperatures, tensions, courants)."); return; }
+    const QString path = QFileDialog::getSaveFileName(this, "Exporter les données", "acoustimeter_export.csv", "CSV (*.csv)");
+    if (path.isEmpty()) return;
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) { QMessageBox::critical(this, "Export", "Impossible d'écrire : " + path); return; }
+    QTextStream ts(&f);
+    ts << "timestamp;voie;type;valeur\n";
+    for (const auto& r : m_history)
+        ts << QDateTime::fromMSecsSinceEpoch(r.ms).toString("yyyy-MM-dd hh:mm:ss.zzz") << ';' << r.label << ';' << r.kind << ';' << QString::number(r.value, 'g', 10) << '\n';
+    f.close();
+    QMessageBox::information(this, "Export", QString("%1 lignes exportées :\n%2").arg(m_history.size()).arg(path));
+}
+
+void MainWindow::showDiagnostic()
+{
+    QString t = QString("NI-DAQmx : %1\n\n").arg(HardwareManager::niCompiled() ? "compilé" : "NON compilé");
+    if (m_hw->devices().isEmpty()) t += "Aucune carte détectée.\n";
+    for (const auto& d : m_hw->devices()) t += QString("%1 : %2 (S/N %3)\n").arg(d.name, d.productType, d.serial);
+    t += QString("\nCarte numérique MLI : %1\n").arg(m_hw->digitalDevice().isEmpty() ? "absente" : m_hw->digitalDevice());
+    t += QString("Journal : %1").arg(m_logPath);
+    QMessageBox::information(this, "Diagnostic matériel", t);
+}
+
+
+// ----------------------------------------------------------------------------- analyse / enregistrement .bin
+QString MainWindow::recordsDir() const
+{
+    const QString d = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/Acoustimeter/enregistrements";
+    QDir().mkpath(d); return d;
+}
+
+void MainWindow::openMeasure()
+{
+    if (!m_measure) {
+        m_measure = new MeasureWindow(m_hw, m_connConfig.offline, nullptr);
+        m_measure->setAttribute(Qt::WA_DeleteOnClose, false);
+        connect(m_measure, &MeasureWindow::logMessage, this, &MainWindow::appendLog);
+        m_measure->setMliBuilder([this](int amp, const QVector<float>& x, double fs, bool filt, QVector<quint32>* w, double* clk, double* fc, QString* e) {
+            return m_configWindow && m_configWindow->buildMliBurst(amp, x, fs, filt, w, clk, fc, e); });   // v51 : mesure en classe D
+        connect(m_measure, &MeasureWindow::finished, this, &MainWindow::applyScopeTiming);      // la supervision reprend la main sur le 5108
+        connect(m_measure, &MeasureWindow::acquisitionWanted, this, [this](bool on) { if (on != m_hw->acquiring()) toggleAcquisition(); });
+    }
+    m_measure->setConfig(m_cfg);
+    m_measure->show(); m_measure->raise(); m_measure->activateWindow();
+}
+
+void MainWindow::openReplay()
+{
+    if (!m_replay) {
+        m_replay = new ReplayWindow(nullptr);
+        m_replay->setAttribute(Qt::WA_DeleteOnClose, false);
+        m_replay->setStyleSheet(StyleManager::instance().configStyleSheet());
+    }
+    QList<WavSource> wavs;
+    for (const auto& a : m_cfg.amplifiers) if (!a.wavFile.isEmpty()) { WavSource w; w.ampli = a.id; w.cls = a.cls; w.path = a.wavFile; w.canal = a.wavChannel; wavs << w; }
+    m_replay->setWavSources(wavs);
+    m_replay->setRecordDir(recordsDir());
+    m_replay->show(); m_replay->raise(); m_replay->activateWindow();
+}
+
+void MainWindow::feedReplay(const QString& group, const QString& name, const QString& unit, double fs, const float* v, int n)
+{
+    if (m_replay) m_replay->pushLive(group, name, unit, v, n, fs);
+}
+
+void MainWindow::recAppend(const QString& group, const QString& name, const QString& unit, double fs, const float* v, int n)
+{
+    if (!m_rec || !m_rec->isOpen()) return;
+    m_rec->append(m_rec->channel(name, group, unit, fs), v, n);
+}
+
+// v62 : menu du bouton SAVE-TRIG : voie, niveau, seuil (hysteresis), front, duree ; « Armer » enregistre les reglages
+// dans la configuration (page Banc, champs masques) puis arme l'enregistrement.
+void MainWindow::openTrigMenu()
+{
+    if (!m_configWindow) return;
+    const RecordConfig rc = m_configWindow->config().rec;
+    auto* pop = new QFrame(this, Qt::Popup); pop->setAttribute(Qt::WA_DeleteOnClose); pop->setObjectName("trigPop");
+    pop->setStyleSheet("QFrame#trigPop{background:#161b22;border:1px solid #30363d;} QLabel{color:#c9d1d9;}");
+    auto* g = new QGridLayout(pop); g->setContentsMargins(14, 12, 14, 12); g->setVerticalSpacing(6);
+    auto* title = new QLabel("Déclenchement de l’enregistrement"); title->setStyleSheet("font-weight:bold;color:#e6edf3;"); g->addWidget(title, 0, 0, 1, 3);
+    auto* src = new QComboBox; src->addItems({"Voie", "Événement"}); src->setCurrentIndex(rc.mode == 1 ? 1 : 0);
+    g->addWidget(new QLabel("Déclencher sur"), 1, 0); g->addWidget(src, 1, 1, 1, 2);
+    auto* ev = new QComboBox; ev->addItems({"Démarrage de la lecture", "Début de scénario", "Fin de scénario"}); ev->setCurrentIndex(qBound(0, rc.event, 2));
+    auto* evLab = new QLabel("Événement"); g->addWidget(evLab, 2, 0); g->addWidget(ev, 2, 1, 1, 2);
+    auto* ch = new QComboBox; ch->addItems(m_configWindow->triggerChannels()); if (!rc.chan.isEmpty()) ch->setCurrentText(rc.chan);
+    auto* chLab = new QLabel("Voie source"); g->addWidget(chLab, 3, 0); g->addWidget(ch, 3, 1, 1, 2);
+    auto* lvl = new QLineEdit(QString::number(rc.threshold, 'g', 10)); auto* hy = new QLineEdit(QString::number(rc.hysteresis, 'g', 10));
+    auto* lvlLab = new QLabel; auto* hyLab = new QLabel;
+    g->addWidget(lvlLab, 4, 0); g->addWidget(lvl, 4, 1, 1, 2); g->addWidget(hyLab, 5, 0); g->addWidget(hy, 5, 1, 1, 2);
+    hy->setToolTip("Seuil de réarmement : avant un front montant, le signal doit d’abord descendre sous (niveau − seuil) ;\navant un front descendant, monter au-dessus de (niveau + seuil). Évite les faux déclenchements sur le bruit. 0 = sans.");
+    auto* fr = new QWidget; auto* fl = new QHBoxLayout(fr); fl->setContentsMargins(0, 0, 0, 0); fl->setSpacing(4);
+    auto* grp = new QButtonGroup(pop); grp->setExclusive(true);
+    const QList<QPair<QString, int>> edges = {{"↑  montant", 0}, {"↑↓  les deux", 2}, {"↓  descendant", 1}};   // edge : 0 montant, 1 descendant, 2 les deux
+    for (const auto& e : edges) { auto* b = new QPushButton(e.first); b->setCheckable(true); b->setChecked(rc.edge == e.second); grp->addButton(b, e.second); fl->addWidget(b); }
+    if (!grp->checkedButton()) grp->button(0)->setChecked(true);
+    auto* frLab = new QLabel("Front"); g->addWidget(frLab, 6, 0); g->addWidget(fr, 6, 1, 1, 2);
+    auto* dur = new QLineEdit(rc.durationS > 0 ? QString::number(rc.durationS, 'g', 10) : QString()); dur->setPlaceholderText("vide = jusqu’au clic sur STOP");
+    g->addWidget(new QLabel("Durée par enregistrement (s)"), 7, 0); g->addWidget(dur, 7, 1, 1, 2);
+    auto* msg = new QLabel; msg->setStyleSheet("color:#ff6b6b;"); msg->setWordWrap(true); g->addWidget(msg, 8, 0, 1, 3);
+    auto* close = new QPushButton("Fermer"); auto* arm = new QPushButton("Armer SAVE-TRIG");
+    arm->setStyleSheet("QPushButton{border:1px solid #ffaa00;color:#ffaa00;font-weight:bold;}");
+    auto* br = new QHBoxLayout; br->addStretch(); br->addWidget(close); br->addWidget(arm); g->addLayout(br, 9, 0, 1, 3);
+    auto refresh = [=]() {
+        const bool voie = src->currentIndex() == 0;
+        for (QWidget* w : {static_cast<QWidget*>(ch), static_cast<QWidget*>(chLab), static_cast<QWidget*>(lvl), static_cast<QWidget*>(lvlLab),
+                           static_cast<QWidget*>(hy), static_cast<QWidget*>(hyLab), fr, static_cast<QWidget*>(frLab)}) w->setVisible(voie);
+        ev->setVisible(!voie); evLab->setVisible(!voie);
+        const QString u = ch->currentText().startsWith("Température/") ? "°C" : "V";
+        lvlLab->setText(QString("Niveau de déclenchement (%1)").arg(u)); hyLab->setText(QString("Seuil (%1)").arg(u));
+        pop->adjustSize(); };
+    connect(src, &QComboBox::currentIndexChanged, pop, refresh); connect(ch, &QComboBox::currentIndexChanged, pop, refresh);
+    connect(close, &QPushButton::clicked, pop, &QWidget::close);
+    connect(arm, &QPushButton::clicked, pop, [=]() {
+        auto numv = [](const QString& s, double* v) { QString t = s.trimmed(); t.replace(',', '.'); bool ok = false; *v = t.toDouble(&ok); return ok && std::isfinite(*v); };
+        RecordConfig r = rc; r.mode = src->currentIndex() == 0 ? 2 : 1; r.event = ev->currentIndex();
+        double d = 0;
+        if (!dur->text().trimmed().isEmpty() && (!numv(dur->text(), &d) || d <= 0)) { msg->setText("Durée : nombre strictement positif, ou vide."); return; }
+        r.durationS = dur->text().trimmed().isEmpty() ? 0.0 : d;
+        if (r.mode == 2) {
+            if (ch->currentText().isEmpty()) { msg->setText("Aucune voie configurée : affectez une voie dans la Configuration."); return; }
+            double l = 0, h = 0;
+            if (!numv(lvl->text(), &l)) { msg->setText("Niveau de déclenchement : nombre attendu."); return; }
+            if (!numv(hy->text(), &h) || h < 0) { msg->setText("Seuil : nombre positif ou nul attendu."); return; }
+            r.chan = ch->currentText(); r.threshold = l; r.hysteresis = h; r.edge = grp->checkedId(); r.rising = r.edge == 0;
+        }
+        m_configWindow->setRecordConfig(r);                    // garde dans la configuration (enregistree avec elle)
+        pop->close();
+        m_recAct->setChecked(true);                             // arme (toggleRecording relit la configuration)
+    });
+    refresh();
+    pop->adjustSize();
+    pop->move(m_recButton->mapToGlobal(QPoint(0, m_recButton->height() + 2)));
+    pop->show();
+}
+
+void MainWindow::updateRecButton()
+{
+    if (!m_recButton || !m_recManuButton) return;
+    const bool on = m_rec && m_rec->isOpen(), armed = m_recArmed && !on;
+    const bool manu = on && m_recManual;
+    const QString stopCss = "background:#3a0a0a;border:1px solid #ff4444;color:#ff6b6b;font-weight:bold;border-radius:2px;";
+    const QString armCss  = "background:#2b1d00;border:1px solid #ffaa00;color:#ffaa00;font-weight:bold;border-radius:2px;";
+    const QString idleCss = "color:#ff6b6b;font-weight:bold;";
+    // SAVE-MANU : demarre tout de suite, sans condition
+    m_recManuButton->setText(manu ? "■  STOP SAVE-MANU" : "●  SAVE-MANU"); m_recManuButton->setMinimumWidth(manu ? 170 : 140);
+    m_recManuButton->setStyleSheet(manu ? stopCss : idleCss);
+    m_recManuButton->setEnabled(!(on && !m_recManual) && !armed);
+    m_recManuButton->setToolTip(manu ? QString("Enregistrement manuel en cours : %1").arg(m_rec->path())
+        : "SAVE-MANU : enregistre tout de suite, sans condition, jusqu'au prochain clic (températures, tensions, courants, hydrophones, MLI, AB et repères) dans un fichier .bin");
+    // SAVE-TRIG : suit le declenchement et la duree de « Banc et operateur »
+    if (armed) { m_recButton->setText("◌  SAVE-TRIG ARMÉ — ANNULER"); m_recButton->setMinimumWidth(230); m_recButton->setStyleSheet(armCss);
+        m_recButton->setToolTip("Enregistrement armé : il démarrera dès que la condition de déclenchement sera remplie (cliquer pour annuler)"); }
+    else if (on && !m_recManual) { m_recButton->setText("■  STOP SAVE-TRIG"); m_recButton->setMinimumWidth(170); m_recButton->setStyleSheet(stopCss);
+        m_recButton->setToolTip(QString("Enregistrement déclenché en cours : %1").arg(m_rec->path())); }
+    else { m_recButton->setText("◉  SAVE-TRIG"); m_recButton->setMinimumWidth(140); m_recButton->setStyleSheet(idleCss);
+        m_recButton->setToolTip("SAVE-TRIG : ouvre le réglage du déclenchement (voie, niveau, seuil, front, durée), puis « Armer » ; l'enregistrement démarre sur le déclencheur"); }
+    m_recButton->setEnabled(!manu);
+}
+
+void MainWindow::recEvent(const QString& type, const QString& detail)
+{
+    if (type == "mli_stop" || type == "emission_off") { m_lastMli.clear(); m_lastMliClk = 0; }
+    if (m_recArmed) checkEventTrigger(type);
+    if (m_rec && m_rec->isOpen()) m_rec->event(type, detail);
+}
+
+void MainWindow::checkEventTrigger(const QString& type)
+{
+    const int e = m_cfg.rec.event;
+    const bool play = type == "mli_play" || type == "ab_play", stop = type == "mli_stop" || type == "ab_stop";
+    if ((e == 2 && stop) || (e != 2 && play)) startRecordingNow(QString("déclencheur : %1").arg(type));
+}
+
+// nom de la voie enregistree correspondant a la voie source du declenchement (CH3, Température/ai2, Enregistreur/ai0)
+QString MainWindow::triggerLabel() const
+{
+    const QString s = m_cfg.rec.chan;
+    if (s.startsWith("CH")) { const int n = s.mid(2).toInt(); for (const auto& c : m_cfg.scope) if (c.ch == n) return c.label; return QString(); }
+    if (s.startsWith("Température/")) {
+        const QString ai = s.mid(12);
+        for (const auto& a : m_cfg.amplifiers) for (int j = 0; j < a.tempChannels.size(); ++j) if (a.tempChannels[j] == ai) {
+            const QString l = j < a.tempLabels.size() ? a.tempLabels[j].trimmed() : QString(); if (!l.isEmpty()) return l;
+            const QString base = a.tempLabel.isEmpty() ? QString("T_AMP%1").arg(a.id) : a.tempLabel;
+            return a.tempProbeCount > 1 ? QString("%1_%2").arg(base).arg(j + 1) : base; }
+        return QString();
+    }
+    if (s.startsWith("Enregistreur/ai")) { const int n = s.mid(15).toInt() + 1; for (const auto& h : m_cfg.hydrophones) if (h.channel == n) return QString("Hydro %1").arg(h.id); }
+    return QString();
+}
+
+void MainWindow::checkChannelTrigger(const QString& label, const float* v, int n)
+{
+    if (!m_recArmed || m_cfg.rec.mode != 2 || label != m_trigLabel || n <= 0) return;
+    // v62 : fronts montant, descendant ou les deux, avec seuil de rearmement (hysteresis) h :
+    //       montant = le signal est passe sous (niveau - h), puis atteint le niveau ; descendant = passe au-dessus de (niveau + h), puis redescend au niveau
+    const double thr = m_cfg.rec.threshold, h = std::max(0.0, m_cfg.rec.hysteresis);
+    const int edge = m_cfg.rec.edge;
+    for (int i = 0; i < n; ++i) {
+        const double x = v[i];
+        const bool up = m_trigBelow && x >= thr, down = m_trigAbove && x <= thr;
+        if (((edge == 0 || edge == 2) && up) || ((edge == 1 || edge == 2) && down)) {
+            startRecordingNow(QString("déclencheur : %1 front %2 au niveau %3 (seuil %4)").arg(label, up ? "montant" : "descendant").arg(thr).arg(h)); return; }
+        if (x < thr - h) { m_trigBelow = true; m_trigAbove = false; }
+        if (x > thr + h) { m_trigAbove = true; m_trigBelow = false; }
+    }
+}
+
+void MainWindow::noteMli(const QVector<quint32>& words, double clockHz)
+{
+    m_lastMli = words; m_lastMliClk = clockHz;
+    recordMli(words, clockHz);
+}
+
+void MainWindow::recordAb(int amp, const QVector<float>& volts, double fs)
+{
+    if (!m_rec || !m_rec->isOpen() || volts.isEmpty() || fs <= 0) return;
+    const QString name = QString("AB Ampli %1").arg(amp);
+    if (m_rec->samples(name) > 0) return;                       // une seule periode, deja enregistree
+    const int idx = m_rec->channel(name, "Analogique AB", "V", fs);
+    m_rec->setT0(idx, m_rec->elapsed());
+    m_rec->append(idx, volts.constData(), volts.size());
+}
+
+void MainWindow::toggleRecording(bool on)
+{
+    if (!on) { stopRecordingNow(m_rec ? QString("arrêt manuel") : QString("armement annulé")); return; }
+    m_cfg.rec = m_configWindow ? m_configWindow->config().rec : m_cfg.rec;
+    if (m_cfg.rec.mode == 0) { m_recManual = true; startRecordingNow("manuel"); return; }
+    if (m_cfg.rec.mode == 2) {
+        m_trigLabel = triggerLabel(); m_trigHave = false; m_trigBelow = m_trigAbove = false;   // v62
+        if (m_trigLabel.isEmpty()) { appendLog("err", "Enregistrement : la voie de déclenchement « " + m_cfg.rec.chan + " » n'a pas de libellé exploitable (voie non configurée ?)"); m_recAct->blockSignals(true); m_recAct->setChecked(false); m_recAct->blockSignals(false); updateRecButton(); return; }
+    }
+    m_recArmed = true;
+    appendLog("info", m_cfg.rec.mode == 1 ? QString("Enregistrement armé : démarre %1").arg(m_cfg.rec.event == 2 ? "à la fin de la lecture" : "au démarrage de la lecture")
+                                          : QString("Enregistrement armé : démarre quand %1 franchit %2 (%3, seuil %4)").arg(m_trigLabel).arg(m_cfg.rec.threshold)
+                                                .arg(m_cfg.rec.edge == 2 ? "front montant ou descendant" : m_cfg.rec.edge == 1 ? "front descendant" : "front montant").arg(m_cfg.rec.hysteresis));
+    updateRecButton();
+}
+
+void MainWindow::stopRecordingNow(const QString& why)
+{
+    const bool wasArmed = m_recArmed; m_recArmed = false; m_recManual = false;
+    if (m_recTimer) m_recTimer->stop();
+    if (m_rec) { recEvent("fin", why); const qint64 b = m_rec->bytes(); const QString p = m_rec->path(); m_rec->close(); delete m_rec; m_rec = nullptr;
+        appendLog("ok", QString("Enregistrement terminé (%1) : %2 (%3 Ko) — à ouvrir dans la fenêtre Analyse").arg(why).arg(p).arg(b / 1024)); }
+    else if (wasArmed) appendLog("info", "Enregistrement : armement annulé");
+    if (m_recAct->isChecked()) { m_recAct->blockSignals(true); m_recAct->setChecked(false); m_recAct->blockSignals(false); }
+    updateRecButton();
+}
+
+void MainWindow::startRecordingNow(const QString& why)
+{
+    m_recArmed = false; if (why != "manuel") m_recManual = false;
+    if (m_rec) return;
+    QString dir = m_cfg.rec.dir;
+    if (dir.isEmpty() || !QDir().mkpath(dir)) { if (!dir.isEmpty()) appendLog("warn", "Dossier des données inaccessible, utilisation du dossier par défaut : " + dir); dir = recordsDir(); }
+    const QString path = dir + "/enregistrement_" + QDateTime::currentDateTime().toString("yyyyMMdd_hhmmss") + ".bin";
+    auto* w = new BinFile::Writer; QString err;
+    if (!w->open(path, "Acoustimeter", &err)) { delete w; appendLog("err", err); m_recAct->blockSignals(true); m_recAct->setChecked(false); m_recAct->blockSignals(false); updateRecButton(); return; }
+    // WAV de la configuration : permet a la fenetre Analyse de les retrouver et de les caler sur l'enregistrement
+    QJsonArray wavs;
+    for (const auto& a : m_cfg.amplifiers) if (!a.wavFile.isEmpty()) {
+        const WavInfo wi = readWavFile(a.wavFile);
+        wavs << QJsonObject{{"ampli", a.id}, {"classe", a.cls}, {"canal", a.wavChannel}, {"fichier", a.wavFile}, {"duree", wi.ok ? wi.duration : 0.0}, {"fs", wi.ok ? wi.fs : 0.0}};
+    }
+    static const char* modes[] = {"manuel", "événement", "voie"};
+    w->setMeta(QJsonObject{{"wavs", wavs}, {"declenchement", QString::fromUtf8(modes[qBound(0, m_cfg.rec.mode, 2)])}, {"duree_demandee_s", m_cfg.rec.durationS}});
+    m_rec = w;
+    recEvent("debut", "début de l'enregistrement (" + why + ")");
+    if (m_hw->acquiring()) recEvent("acquisition_on");
+    if (m_hw->emitting()) recEvent("emission_on");
+    // signaux de sortie deja en cours : classe D (trames MLI) et classe AB (forme d'onde analogique)
+    if (!m_lastMli.isEmpty()) { recEvent("mli_play", "déjà en cours au début de l'enregistrement"); recordMli(m_lastMli, m_lastMliClk); }
+    for (auto it = m_lastAb.begin(); it != m_lastAb.end(); ++it) { recEvent("ab_play", QString("Ampli %1 déjà en cours").arg(it.key())); recordAb(it.key(), it.value(), m_lastAbFs.value(it.key())); }
+    if (m_cfg.rec.durationS > 0 && !m_recManual) {
+        if (!m_recTimer) { m_recTimer = new QTimer(this); m_recTimer->setSingleShot(true); connect(m_recTimer, &QTimer::timeout, this, [this]() { stopRecordingNow("durée atteinte"); }); }
+        m_recTimer->start(int(m_cfg.rec.durationS * 1000.0));
+    }
+    if (!m_recAct->isChecked()) { m_recAct->blockSignals(true); m_recAct->setChecked(true); m_recAct->blockSignals(false); }
+    appendLog("ok", "Enregistrement démarré (" + why + ") : " + path + (m_cfg.rec.durationS > 0 ? QString(" — durée %1 s").arg(m_cfg.rec.durationS) : QString()));
+    updateRecButton();
+}
+
+void MainWindow::recordMli(const QVector<quint32>& words, double clockHz)
+{
+    if (!m_rec || !m_rec->isOpen() || words.isEmpty() || clockHz <= 0) return;
+    quint32 any = 0; for (quint32 w : words) any |= w;
+    QVector<quint8> buf; const int CH = 1 << 20;
+    const double t0 = m_rec->elapsed();                         // v58 : meme origine pour toutes les voies MLI
+    for (int lane = 0; lane < 32; ++lane) {
+        if (!(any & (1u << lane))) continue;                    // ligne toujours a 0 : non enregistree
+        const int idx = m_rec->channel(QString("MLI%1").arg(lane + 1), "MLI", "bit", clockHz, "u8");
+        m_rec->setT0(idx, t0);
+        for (int o = 0; o < words.size(); o += CH) {
+            const int n = qMin(CH, words.size() - o); buf.resize(n);
+            for (int i = 0; i < n; ++i) buf[i] = (words[o + i] >> lane) & 1u;
+            m_rec->appendBits(idx, buf.constData(), n);
+        }
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// FICHIER : src/main.cpp
+////////////////////////////////////////////////////////////////////////////////
+
+#include <QApplication>
+#include "LoginWindow.h"
+#include <QTimer>
+#include <QScreen>
+#include <QGuiApplication>
+#include "MainWindow.h"
+#include "HardwareManager.h"
+#include "StyleManager.h"
+#include <QDir>
+#include <QStringList>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+// Les pilotes NI-SCOPE / NI-FGEN / niModInst sont dans C:\Program Files\IVI Foundation\IVI\Bin.
+// On complete le PATH (sans restreindre la recherche de DLL : NI-DAQmx echoue avec -50251 sinon).
+static void extendPathForNiDrivers()
+{
+#ifdef Q_OS_WIN
+    QString path = qEnvironmentVariable("PATH");
+    for (const QString& extra : {QStringLiteral("C:\\Program Files\\IVI Foundation\\IVI\\Bin"),
+                                 QStringLiteral("C:\\Program Files\\IVI Foundation\\VISA\\Win64\\Bin")})
+        if (QDir(extra).exists() && !path.contains(extra, Qt::CaseInsensitive)) path += ";" + extra;
+    SetEnvironmentVariableW(L"PATH", reinterpret_cast<LPCWSTR>(path.utf16()));
+#endif
+}
+
+int main(int argc, char* argv[])
+{
+    QApplication app(argc, argv);
+    extendPathForNiDrivers();
+    app.setApplicationName("Acoustimeter");
+    app.setApplicationVersion("1.0");
+    app.setOrganizationName("Acoustique");
+
+    StyleManager::instance().setTheme(StyleManager::Dark);
+    app.setStyleSheet(StyleManager::instance().appStyleSheet());
+
+    HardwareManager hw;                      // thread NI, partage entre connexion et supervision
+
+    ConnectionConfig cfg;
+    {
+        LoginWindow login(&hw);
+        QObject::connect(&login, &LoginWindow::connectionEstablished,
+                         [&cfg](const ConnectionConfig& c) { cfg = c; });
+        if (login.exec() != QDialog::Accepted) return 0;
+    }
+
+    MainWindow mainWin(cfg, &hw);
+    mainWin.setStyleSheet(StyleManager::instance().mainStyleSheet());
+    // v63 : Supervision en grand sur le grand ecran (HDMI), Configuration en grand sur l'ecran du PC (ecran principal Windows)
+    QScreen* pcScreen = QGuiApplication::primaryScreen();
+    QScreen* bigScreen = pcScreen;                                     // un seul ecran : tout sur celui-ci
+    for (QScreen* s : QGuiApplication::screens())
+        if (s != pcScreen && (bigScreen == pcScreen || s->geometry().width() * s->geometry().height() > bigScreen->geometry().width() * bigScreen->geometry().height()))
+            bigScreen = s;                                             // plusieurs ecrans secondaires : le plus grand
+    mainWin.setGeometry(bigScreen->availableGeometry());
+    mainWin.showMaximized();
+    QTimer::singleShot(0, &mainWin, [&mainWin, pcScreen]() { mainWin.showConfigAtStart(pcScreen); });
+    return app.exec();
+}

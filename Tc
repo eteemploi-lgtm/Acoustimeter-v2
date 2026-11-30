@@ -1,3 +1,936 @@
+#pragma once
+// v45 : gestion guidee des catalogues de Test.db (equivalent de « Outils > Mon parc » de l'IHM Python).
+// Categories : sondes de tension, de courant, de temperature, hydrophones, transducteurs, cuves, operateurs.
+// Securites : copie Test.db.bak avant chaque enregistrement ; suppression et renommage refuses si la fiche
+// est citee dans une configuration enregistree (configurations_banc_ihm.contenu) ; ecriture en transaction.
+#include <QWidget>
+#include <QVariantMap>
+#include <QJsonObject>
+#include <QVector>
+#include <functional>
+
+class QListWidget; class QStackedWidget; class QLabel; class QLineEdit; class QTableWidget; class QComboBox;
+class QCheckBox; class QPlainTextEdit; class QDoubleSpinBox; class QPushButton; class QSqlDatabase;
+
+class DbManagerPage : public QWidget {
+    Q_OBJECT
+public:
+    explicit DbManagerPage(std::function<QString()> dbPath, QWidget* parent = nullptr);
+    void reload();                         // relit la base (categorie courante)
+signals:
+    void catalogChanged();                 // une fiche a ete ecrite : recharger les catalogues
+protected:
+    void showEvent(QShowEvent* e) override;
+private:
+    enum Cat { Volt, Curr, Temp, Hydro, Transd, Cuve, Oper, NCat };
+    struct Item { qint64 id = -1; QString name; };
+    void buildForms();
+    void selectCategory(int c);
+    void selectItem(int row);
+    void newItem();
+    void deleteItem();
+    void save();
+    void clearForm();
+    void loadItem(const Item& it);
+    bool writeItem(QSqlDatabase& db, qint64* id, QString* err);
+    QStringList usedIn(QSqlDatabase& db, const QString& name) const;
+    bool backup(QString* err);
+    void setStatus(const QString& t, bool error = false);
+    void loadEtat(QSqlDatabase& db, qint64 id);
+    bool saveEtat(QSqlDatabase& db, qint64 id, QString* err);
+
+    std::function<QString()> m_dbPath;
+    QListWidget *m_cats = nullptr, *m_items = nullptr;
+    QLineEdit* m_search = nullptr;
+    QStackedWidget* m_forms = nullptr;
+    QLabel *m_status = nullptr, *m_title = nullptr, *m_usage = nullptr;
+    QPushButton *m_saveBtn = nullptr, *m_delBtn = nullptr;
+    int m_cat = Volt; QVector<Item> m_list; Item m_cur; bool m_loaded = false;
+    QVector<int> m_catOf;                  // ligne de la liste -> categorie (seules les tables presentes)
+
+    // champs communs (etat de suivi, si la table etats_materiel existe)
+    QWidget* m_etatBox = nullptr; QComboBox* m_etat = nullptr; QPlainTextEdit* m_notes = nullptr;
+    QString m_etCat, m_etId, m_etEtat, m_etNotes, m_etDate;   // colonnes detectees de etats_materiel
+    // sonde de tension
+    QLineEdit *m_vName, *m_vDate; QCheckBox* m_vDiff; QTableWidget *m_vRatios, *m_vImp;
+    // sonde de courant
+    QLineEdit *m_cName, *m_cSense; QTableWidget* m_cCal; QCheckBox *m_cImp1M, *m_cImp50, *m_cDC, *m_cAC; QVariantMap m_cJson;
+    // sonde de temperature
+    QLineEdit* m_tName; QComboBox* m_tType; QDoubleSpinBox *m_tMin, *m_tMax;
+    // hydrophone
+    QLineEdit *m_hName, *m_hRef, *m_hOrig, *m_hUnit; QTableWidget* m_hPts;
+    // transducteur, cuve
+    QLineEdit *m_xName, *m_xRef; QPlainTextEdit* m_xDesc;
+    QLineEdit* m_kName; QPlainTextEdit* m_kDesc;
+    // v62 : calibrations de correction de cuve (table calibrations_cuve), rattachees a la cuve par la cle JSON "cuve"
+    QComboBox* m_kCal = nullptr; QLineEdit* m_kCalName = nullptr; QTableWidget* m_kPts = nullptr; class PlotView* m_kPlot = nullptr;
+    QVector<qint64> m_kCalIds; QStringList m_kCalNames; QVector<QJsonObject> m_kCalData;   // calibrations de la cuve affichee
+    qint64 m_kSavedCal = -1;                                                            // a reselectionner apres « Enregistrer »
+    void loadCalibrations(QSqlDatabase& db, const QString& cuve, qint64 select = -1);
+    void showCalibration(int index);
+    void updateCalPlot();
+    bool saveCalibration(QSqlDatabase& db, const QString& cuve, QString* err);
+    void deleteCalibration();
+    // operateur
+    QLineEdit *m_oNom, *m_oPrenom, *m_oLogin;
+};
+
+
+
+#include <QStyle>
+// v45 : gestion guidee des catalogues de Test.db. Voir DbManagerPage.h.
+#include "DbManagerPage.h"
+#include "Catalog.h"
+#include "PlotView.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDate>
+#include <QDateTime>
+#include <QDoubleSpinBox>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QScrollArea>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QSqlRecord>
+#include <QStackedWidget>
+#include <QTableWidget>
+#include <QTextStream>
+#include <QVBoxLayout>
+#include <cmath>
+
+namespace {
+
+struct Conn {   // connexion SQLite propre a l'operation
+    QString name; QSqlDatabase db;
+    Conn(const QString& path, bool writable) {
+        name = QString("dbmgr_%1").arg(reinterpret_cast<quintptr>(this));
+        db = QSqlDatabase::addDatabase("QSQLITE", name); db.setDatabaseName(path);
+        if (!writable) db.setConnectOptions("QSQLITE_OPEN_READONLY");
+        db.open();
+    }
+    ~Conn() { db.close(); db = QSqlDatabase(); QSqlDatabase::removeDatabase(name); }
+};
+
+QString qi(const QString& id) { QString s = id; s.replace('"', "\"\""); return "\"" + s + "\""; }
+
+bool hasTable(QSqlDatabase& db, const QString& t)
+{
+    QSqlQuery q(db); q.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name = ?"); q.addBindValue(t);
+    return q.exec() && q.next();
+}
+
+struct ColInfo { QString name, type; bool notNull = false, hasDefault = false, pk = false; };
+QVector<ColInfo> columns(QSqlDatabase& db, const QString& t)
+{
+    QVector<ColInfo> c; QSqlQuery q(db);
+    if (!q.exec("PRAGMA table_info(" + qi(t) + ")")) return c;
+    while (q.next()) c << ColInfo{q.value(1).toString(), q.value(2).toString().toUpper(), q.value(3).toInt() != 0, !q.value(4).isNull(), q.value(5).toInt() != 0};
+    return c;
+}
+bool hasCol(const QVector<ColInfo>& cols, const QString& n) { for (const auto& c : cols) if (c.name.compare(n, Qt::CaseInsensitive) == 0) return true; return false; }
+QString pkOf(QSqlDatabase& db, const QString& t)
+{
+    for (const auto& c : columns(db, t)) if (c.pk) return c.name;
+    return "rowid";
+}
+
+// INSERT (id < 0) ou UPDATE ; seules les colonnes existantes sont ecrites ; colonnes NOT NULL sans defaut completees.
+bool upsert(QSqlDatabase& db, const QString& t, qint64* id, const QVariantMap& vals, QString* err)
+{
+    const auto cols = columns(db, t); const QString pk = pkOf(db, t);
+    QVariantMap v; for (auto it = vals.begin(); it != vals.end(); ++it) if (hasCol(cols, it.key())) v[it.key()] = it.value();
+    QSqlQuery q(db);
+    if (*id < 0) {
+        for (const auto& c : cols) {
+            if (c.pk || !c.notNull || c.hasDefault || v.contains(c.name)) continue;
+            const bool numType = c.type.contains("INT") || c.type.contains("REAL") || c.type.contains("NUM") || c.type.contains("FLOA") || c.type.contains("DOUB");
+            if (c.name.contains("date", Qt::CaseInsensitive) || c.name.contains("_le", Qt::CaseInsensitive)) v[c.name] = QDateTime::currentDateTime().toString(Qt::ISODate);
+            else v[c.name] = numType ? QVariant(0) : QVariant(QString());
+        }
+        QStringList names, marks; for (auto it = v.begin(); it != v.end(); ++it) { names << qi(it.key()); marks << "?"; }
+        q.prepare(QString("INSERT INTO %1 (%2) VALUES (%3)").arg(qi(t), names.join(", "), marks.join(", ")));
+        for (auto it = v.begin(); it != v.end(); ++it) q.addBindValue(it.value());
+        if (!q.exec()) { *err = t + " : " + q.lastError().text(); return false; }
+        *id = q.lastInsertId().toLongLong();
+        return true;
+    }
+    QStringList sets; for (auto it = v.begin(); it != v.end(); ++it) sets << qi(it.key()) + " = ?";
+    if (sets.isEmpty()) return true;
+    q.prepare(QString("UPDATE %1 SET %2 WHERE %3 = ?").arg(qi(t), sets.join(", "), qi(pk)));
+    for (auto it = v.begin(); it != v.end(); ++it) q.addBindValue(it.value());
+    q.addBindValue(*id);
+    if (!q.exec()) { *err = t + " : " + q.lastError().text(); return false; }
+    return true;
+}
+
+bool exec(QSqlDatabase& db, const QString& sql, const QVariantList& args, QString* err)
+{
+    QSqlQuery q(db); q.prepare(sql); for (const auto& a : args) q.addBindValue(a);
+    if (!q.exec()) { *err = q.lastError().text(); return false; }
+    return true;
+}
+
+// v49 : tableau clair facon « fiches » : lignes hautes sans grille, un bouton ✕ par ligne (derniere colonne)
+QTableWidget* makeTable(const QStringList& heads, int minRows = 4)
+{
+    auto* t = new QTableWidget(0, heads.size() + 1); t->setHorizontalHeaderLabels(QStringList(heads) << QString());
+    for (int c = 0; c < heads.size(); ++c) t->horizontalHeader()->setSectionResizeMode(c, QHeaderView::Stretch);
+    t->horizontalHeader()->setSectionResizeMode(heads.size(), QHeaderView::Fixed); t->setColumnWidth(heads.size(), 44);
+    t->verticalHeader()->setVisible(false); t->verticalHeader()->setDefaultSectionSize(38);
+    t->setShowGrid(false); t->setAlternatingRowColors(false); t->setFrameShape(QFrame::NoFrame);
+    t->setSelectionMode(QAbstractItemView::SingleSelection); t->setSelectionBehavior(QAbstractItemView::SelectRows);
+    t->setEditTriggers(QAbstractItemView::AllEditTriggers);
+    // hauteur ajustee au nombre de lignes : pas de defilement dans le tableau
+    auto fit = [t, minRows]() {
+        t->setFixedHeight(qMax(minRows, t->rowCount()) * 38 + t->horizontalHeader()->sizeHint().height() + 4);
+        // v55 : propage la nouvelle hauteur jusqu'a la zone defilante (sinon les boutons sous le tableau le chevauchent)
+        for (QWidget* w = t->parentWidget(); w; w = w->parentWidget()) { if (w->layout()) w->layout()->invalidate(); w->updateGeometry(); if (qobject_cast<QScrollArea*>(w)) break; } };
+    fit();
+    QObject::connect(t->model(), &QAbstractItemModel::rowsInserted, t, [fit]() { fit(); });
+    QObject::connect(t->model(), &QAbstractItemModel::rowsRemoved, t, [fit]() { fit(); });
+    t->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    const int xc = heads.size();
+    QObject::connect(t->model(), &QAbstractItemModel::rowsInserted, t, [t, xc](const QModelIndex&, int first, int last) {
+        for (int r = first; r <= last; ++r) {
+            auto* b = new QPushButton("✕"); b->setObjectName("rowDel"); b->setToolTip("Retirer cette ligne"); b->setCursor(Qt::PointingHandCursor);
+            QObject::connect(b, &QPushButton::clicked, t, [t, b, xc]() { for (int k = 0; k < t->rowCount(); ++k) if (t->cellWidget(k, xc) == b) { t->removeRow(k); return; } });
+            t->setCellWidget(r, xc, b);
+        }
+    });
+    return t;
+}
+QWidget* tableWithButtons(QTableWidget* t, const QString& addLabel, QWidget* extra = nullptr)
+{
+    auto* w = new QWidget; auto* l = new QVBoxLayout(w); l->setContentsMargins(0, 0, 0, 0); l->setSpacing(6); l->addWidget(t);
+    auto* row = new QHBoxLayout; auto* add = new QPushButton("+  " + addLabel); add->setObjectName("addRow");
+    row->addWidget(add); if (extra) row->addWidget(extra); row->addStretch(); l->addLayout(row);
+    QObject::connect(add, &QPushButton::clicked, t, [t]() { t->insertRow(t->rowCount()); t->setCurrentCell(t->rowCount() - 1, 0); t->editItem(t->item(t->rowCount() - 1, 0) ? t->item(t->rowCount() - 1, 0) : (t->setItem(t->rowCount() - 1, 0, new QTableWidgetItem), t->item(t->rowCount() - 1, 0))); });
+    return w;
+}
+QString cell(QTableWidget* t, int r, int c) { auto* it = t->item(r, c); return it ? it->text().trimmed() : QString(); }
+void setCell(QTableWidget* t, int r, int c, const QString& s) { t->setItem(r, c, new QTableWidgetItem(s)); }
+bool num(const QString& s, double* v) { QString x = s.trimmed(); x.replace(',', '.'); x.replace(QChar(0x2212), '-'); bool ok = false; *v = x.toDouble(&ok); return ok && std::isfinite(*v); }
+QString fmt(double v) { return QString::number(v, 'g', 10).replace('.', ','); }
+
+QWidget* page(const QString& title, const QString& hint, QFormLayout** form)
+{
+    auto* w = new QWidget; auto* l = new QVBoxLayout(w); l->setContentsMargins(0, 0, 0, 0);
+    auto* h = new QLabel(title); h->setObjectName("formTitle"); l->addWidget(h);
+    if (!hint.isEmpty()) { auto* n = new QLabel(hint); n->setWordWrap(true); n->setObjectName("help"); l->addWidget(n); }
+    *form = new QFormLayout; (*form)->setLabelAlignment(Qt::AlignLeft); (*form)->setRowWrapPolicy(QFormLayout::WrapAllRows); (*form)->setVerticalSpacing(10); l->addLayout(*form); l->addStretch();
+    return w;
+}
+
+const char* kTable[] = {"sondes", "sondes_courant", "sondes_temperature", "hydrophones", "transducteurs", "cuves", "Opérateur"};
+const char* kLabel[] = {"Sondes de tension", "Sondes de courant", "Sondes de température", "Hydrophones", "Transducteurs", "Cuves", "Opérateurs"};
+const char* kEtatKey[] = {"sonde_tension", "sonde_courant", "sonde_temperature", "hydrophone", "transducteur", "cuve", ""};
+const char* kEtatWord[] = {"tension", "courant", "temp", "hydro", "transd", "cuve", ""};
+
+} // namespace
+
+DbManagerPage::DbManagerPage(std::function<QString()> dbPath, QWidget* parent) : QWidget(parent), m_dbPath(std::move(dbPath))
+{
+    // v49 : page claire et aeree pour les non-informaticiens
+    setObjectName("dbMgr"); setAttribute(Qt::WA_StyledBackground, true);
+    setStyleSheet(R"(
+        QWidget#dbMgr { background:#0d1117; }
+        QWidget#dbMgr QLabel { color:#e6edf3; background:transparent; }
+        QWidget#dbMgr QLabel#help { color:#a8b3bf; font-size:12px; }
+        QWidget#dbMgr QLabel#formTitle { color:#4fc3f7; font-size:17px; font-weight:600; }
+        QWidget#dbMgr QLabel#usage { background:#123d24; color:#7ee787; border-radius:9px; padding:3px 10px; font-size:12px; }
+        QWidget#dbMgr QLabel#usageFree { background:#21262d; color:#a8b3bf; border-radius:9px; padding:3px 10px; font-size:12px; }
+        QWidget#dbMgr QFrame#card { background:#161b22; border:1px solid #3d4752; border-radius:10px; }
+        QWidget#dbMgr QScrollArea, QWidget#dbMgr QScrollArea > QWidget > QWidget { background:transparent; }
+        QWidget#dbMgr QLineEdit, QWidget#dbMgr QPlainTextEdit, QWidget#dbMgr QComboBox, QWidget#dbMgr QDoubleSpinBox {
+            background:#0d1117; color:#ffffff; border:1px solid #57606a; border-radius:6px; padding:5px 8px; font-size:13px; }
+        QWidget#dbMgr QLineEdit:focus, QWidget#dbMgr QPlainTextEdit:focus, QWidget#dbMgr QComboBox:focus { border:1px solid #4fc3f7; }
+        QWidget#dbMgr QComboBox QAbstractItemView { background:#161b22; color:#ffffff; selection-background-color:#1f6feb; selection-color:#ffffff; }
+        QWidget#dbMgr QCheckBox { color:#e6edf3; font-size:13px; spacing:8px; }
+        QWidget#dbMgr QPushButton { background:#21262d; color:#e6edf3; border:1px solid #57606a; border-radius:6px; padding:6px 12px; font-size:13px; }
+        QWidget#dbMgr QPushButton:hover { background:#30363d; border-color:#4fc3f7; }
+        QWidget#dbMgr QPushButton:disabled { color:#6e7681; background:#161b22; }
+        QWidget#dbMgr QPushButton#saveBtn { background:#1f6feb; color:#ffffff; border:none; font-weight:600; padding:8px 18px; }
+        QWidget#dbMgr QPushButton#saveBtn:hover { background:#388bfd; }
+        QWidget#dbMgr QPushButton#delBtn { color:#ff7b72; }
+        QWidget#dbMgr QPushButton#addRow { color:#4fc3f7; border-style:dashed; border-color:#4fc3f7; background:transparent; }
+        QWidget#dbMgr QPushButton#rowDel { color:#ff7b72; border:none; background:transparent; font-size:14px; padding:0; }
+        QWidget#dbMgr QPushButton#rowDel:hover { background:#3d1a1a; border-radius:6px; }
+        QWidget#dbMgr QListWidget { background:transparent; border:none; outline:0; font-size:13px; }
+        QWidget#dbMgr QListWidget::item { background:#161b22; color:#e6edf3; border:1px solid #3d4752; border-radius:8px; padding:9px 10px; margin:0 0 6px 0; }
+        QWidget#dbMgr QListWidget::item:hover { border-color:#4fc3f7; }
+        QWidget#dbMgr QListWidget::item:selected { background:#0c2d48; color:#ffffff; border:2px solid #4fc3f7; }
+        QWidget#dbMgr QListWidget#cats::item { font-size:14px; padding:11px 10px; }
+        QWidget#dbMgr QTableWidget { background:#161b22; color:#ffffff; border:1px solid #3d4752; border-radius:8px; font-size:13px;
+            selection-background-color:#0c2d48; selection-color:#ffffff; }
+        QWidget#dbMgr QTableWidget::item { border-bottom:1px solid #2d333b; padding:4px 8px; }
+        QWidget#dbMgr QHeaderView::section { background:#21262d; color:#4fc3f7; border:none; border-bottom:1px solid #3d4752; padding:6px 8px; font-size:12px; font-weight:600; }
+        QWidget#dbMgr QTableWidget QLineEdit { background:#0d1117; color:#ffffff; border:1px solid #4fc3f7; border-radius:4px; padding:2px 6px; }
+        QWidget#dbMgr QScrollBar:vertical { background:transparent; width:10px; margin:0; }
+        QWidget#dbMgr QScrollBar::handle:vertical { background:#57606a; border-radius:5px; min-height:30px; }
+        QWidget#dbMgr QScrollBar::add-line, QWidget#dbMgr QScrollBar::sub-line { height:0; width:0; }
+        QWidget#dbMgr QScrollBar::add-page, QWidget#dbMgr QScrollBar::sub-page { background:transparent; }
+    )");
+    auto* root = new QVBoxLayout(this); root->setContentsMargins(18, 14, 18, 10); root->setSpacing(8);
+    m_title = new QLabel("Gestion de la base"); m_title->setStyleSheet("font-size:20px;font-weight:600;color:#4fc3f7;"); root->addWidget(m_title);
+    auto* intro = new QLabel("1. Choisissez ce que vous voulez gérer à gauche.   2. Cliquez sur une fiche (ou « Nouvelle fiche »).   3. Modifiez puis cliquez sur « Enregistrer ».\n"
+                             "Une copie de sécurité (Test.db.bak) est faite avant chaque écriture ; un matériel utilisé dans une configuration ne peut pas être supprimé.");
+    intro->setWordWrap(true); intro->setObjectName("help"); root->addWidget(intro);
+
+    auto* body = new QHBoxLayout; body->setSpacing(12);
+    auto* catBox = new QVBoxLayout; catBox->setSpacing(4); auto* catHint = new QLabel("Que voulez-vous gérer ?"); catHint->setObjectName("help"); catBox->addWidget(catHint);
+    m_cats = new QListWidget; m_cats->setObjectName("cats"); m_cats->setFixedWidth(210); catBox->addWidget(m_cats, 1); body->addLayout(catBox);
+    auto* mid = new QVBoxLayout; mid->setSpacing(4);
+    m_search = new QLineEdit; m_search->setPlaceholderText("🔍  Rechercher…"); mid->addWidget(m_search);
+    m_items = new QListWidget; m_items->setFixedWidth(230); mid->addWidget(m_items, 1);
+    auto* nb = new QPushButton("+  Nouvelle fiche"); nb->setObjectName("addRow"); mid->addWidget(nb);
+    auto* refresh = new QPushButton("Actualiser la liste"); mid->addWidget(refresh);
+    body->addLayout(mid);
+
+    auto* card = new QFrame; card->setObjectName("card");
+    auto* right = new QVBoxLayout(card); right->setContentsMargins(18, 14, 18, 12); right->setSpacing(8);
+    auto* head = new QHBoxLayout; head->addStretch(1);
+    m_usage = new QLabel; m_usage->setVisible(false); head->addWidget(m_usage); right->addLayout(head);
+    m_forms = new QStackedWidget; buildForms();
+    auto* scroll = new QScrollArea; scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame);
+    auto* holder = new QWidget; auto* hl = new QVBoxLayout(holder); hl->setContentsMargins(0, 0, 6, 0); hl->addWidget(m_forms);
+    // etat de suivi (table etats_materiel), si elle existe
+    m_etatBox = new QWidget; auto* ef = new QFormLayout(m_etatBox); ef->setContentsMargins(0, 8, 0, 0);
+    m_etat = new QComboBox; m_etat->addItems({"Non renseigné", "En service", "À vérifier", "En maintenance", "Hors service"});
+    m_notes = new QPlainTextEdit; m_notes->setFixedHeight(54); m_notes->setPlaceholderText("Notes de suivi (facultatives)");
+    ef->setRowWrapPolicy(QFormLayout::WrapAllRows); ef->addRow("État du matériel", m_etat); ef->addRow("Notes", m_notes);
+    hl->addWidget(m_etatBox); hl->addStretch();
+    scroll->setWidget(holder); right->addWidget(scroll, 1);
+    auto* sb = new QHBoxLayout; m_status = new QLabel; m_status->setWordWrap(true); m_status->setStyleSheet("font-size:12px;color:#a8b3bf;");
+    m_saveBtn = new QPushButton("Enregistrer"); m_saveBtn->setObjectName("saveBtn"); m_saveBtn->setMinimumHeight(34);
+    m_delBtn = new QPushButton("Supprimer"); m_delBtn->setObjectName("delBtn"); m_delBtn->setMinimumHeight(34);
+    sb->addWidget(m_status, 1); sb->addWidget(m_delBtn); sb->addWidget(m_saveBtn); right->addLayout(sb);
+    body->addWidget(card, 1);
+    root->addLayout(body, 1);
+
+    connect(m_cats, &QListWidget::currentRowChanged, this, [this](int r) { if (r >= 0 && r < m_catOf.size()) selectCategory(m_catOf[r]); });
+    connect(m_items, &QListWidget::currentRowChanged, this, [this](int r) { selectItem(r); });
+    connect(m_search, &QLineEdit::textChanged, this, [this](const QString& t) {
+        for (int r = 0; r < m_items->count(); ++r) m_items->item(r)->setHidden(!t.isEmpty() && !m_items->item(r)->text().contains(t, Qt::CaseInsensitive)); });
+    connect(nb, &QPushButton::clicked, this, &DbManagerPage::newItem);
+    connect(m_delBtn, &QPushButton::clicked, this, &DbManagerPage::deleteItem);
+    connect(m_saveBtn, &QPushButton::clicked, this, &DbManagerPage::save);
+    connect(refresh, &QPushButton::clicked, this, &DbManagerPage::reload);
+}
+
+void DbManagerPage::showEvent(QShowEvent* e) { QWidget::showEvent(e); if (!m_loaded) reload(); }
+
+void DbManagerPage::buildForms()
+{
+    QFormLayout* f = nullptr;
+    // --- sonde de tension
+    QWidget* p = page("Sonde de tension", "Atténuations : rapport affiché (ex. 1:100) et facteur par lequel la tension lue est multipliée (ex. 100 ; 0,1 pour une sonde qui amplifie ×10).", &f);
+    m_vName = new QLineEdit; m_vDiff = new QCheckBox("Sonde différentielle"); m_vDate = new QLineEdit; m_vDate->setPlaceholderText("JJ/MM/AAAA (facultatif)");
+    m_vRatios = makeTable({"Rapport", "Facteur (×)"}); m_vImp = makeTable({"Impédance d'entrée acceptée"}, 2);
+    auto* imp1M = new QPushButton("1 MΩ"); auto* imp50 = new QPushButton("50 Ω");
+    auto* impBtns = new QWidget; auto* ib = new QHBoxLayout(impBtns); ib->setContentsMargins(0, 0, 0, 0); ib->addWidget(imp1M); ib->addWidget(imp50);
+    for (auto* b : {imp1M, imp50}) connect(b, &QPushButton::clicked, this, [this, b]() {
+        for (int r = 0; r < m_vImp->rowCount(); ++r) if (cell(m_vImp, r, 0) == b->text()) return;
+        const int r = m_vImp->rowCount(); m_vImp->insertRow(r); setCell(m_vImp, r, 0, b->text()); });
+    connect(m_vRatios, &QTableWidget::cellChanged, this, [this](int r, int c) {   // facteur propose a partir du rapport
+        if (c != 0 || !cell(m_vRatios, r, 1).isEmpty()) return;
+        const QString lab = cell(m_vRatios, r, 0); const QStringList ab = QString(lab).replace(',', '.').split(':');
+        double a = 0, b = 0; if (ab.size() == 2 && num(ab[0], &a) && num(ab[1], &b) && a > 0 && b > 0) { QSignalBlocker k(m_vRatios); setCell(m_vRatios, r, 1, fmt(b / a)); } });
+    f->addRow("Nom", m_vName); f->addRow("", m_vDiff); f->addRow("Date de calibration", m_vDate);
+    f->addRow("Atténuations", tableWithButtons(m_vRatios, "Ajouter une atténuation"));
+    f->addRow("Impédances", tableWithButtons(m_vImp, "Ajouter", impBtns));
+    m_forms->addWidget(p);
+    // --- sonde de courant
+    p = page("Sonde de courant", "Chaque calibre de la pince a sa sensibilité (V/A ou mV/A). Ces calibres alimentent la liste « Calibre de la sonde » de la page Sondes.", &f);
+    m_cName = new QLineEdit; m_cCal = makeTable({"Calibre (libellé)", "Sensibilité"});
+    auto* q1 = new QPushButton("1 V/A"); auto* q01 = new QPushButton("0,1 V/A"); auto* q001 = new QPushButton("0,01 V/A");
+    auto* qb = new QWidget; auto* qbl = new QHBoxLayout(qb); qbl->setContentsMargins(0, 0, 0, 0); for (auto* b : {q1, q01, q001}) qbl->addWidget(b);
+    for (auto* b : {q1, q01, q001}) connect(b, &QPushButton::clicked, this, [this, b]() {
+        const int r = m_cCal->rowCount(); m_cCal->insertRow(r); double s = 1; num(b->text().section(' ', 0, 0), &s);
+        setCell(m_cCal, r, 0, QString("%1 A").arg(fmt(s > 0 ? 1.0 / s : 1))); setCell(m_cCal, r, 1, b->text()); });
+    m_cImp1M = new QCheckBox("1 MΩ"); m_cImp50 = new QCheckBox("50 Ω"); m_cDC = new QCheckBox("DC"); m_cAC = new QCheckBox("AC");
+    auto* row1 = new QWidget; auto* r1 = new QHBoxLayout(row1); r1->setContentsMargins(0, 0, 0, 0); r1->addWidget(m_cImp1M); r1->addWidget(m_cImp50); r1->addStretch();
+    auto* row2 = new QWidget; auto* r2 = new QHBoxLayout(row2); r2->setContentsMargins(0, 0, 0, 0); r2->addWidget(m_cDC); r2->addWidget(m_cAC); r2->addStretch();
+    m_cSense = new QLineEdit; m_cSense->setPlaceholderText("ex. flèche vers la charge (facultatif)");
+    f->addRow("Nom", m_cName); f->addRow("Calibres", tableWithButtons(m_cCal, "Ajouter un calibre", qb));
+    f->addRow("Impédance", row1); f->addRow("Couplage", row2); f->addRow("Sens de mesure", m_cSense);
+    m_forms->addWidget(p);
+    // --- temperature
+    p = page("Sonde de température", "", &f);
+    m_tName = new QLineEdit; m_tType = new QComboBox; m_tType->addItems({"J", "K", "T", "E", "N", "B", "R", "S"});
+    m_tMin = new QDoubleSpinBox; m_tMax = new QDoubleSpinBox;
+    for (auto* s : {m_tMin, m_tMax}) { s->setRange(-273, 2000); s->setDecimals(1); s->setSuffix(" °C"); }
+    m_tMin->setValue(-20); m_tMax->setValue(120);
+    f->addRow("Nom", m_tName); f->addRow("Thermocouple", m_tType); f->addRow("Température minimale", m_tMin); f->addRow("Température maximale", m_tMax);
+    m_forms->addWidget(p);
+    // --- hydrophone
+    p = page("Hydrophone", "Courbe de sensibilité : au moins deux points, fréquences strictement croissantes. Import CSV : colonnes frequence_hz et sensibilite_db_re_1V_par_uPa (ou deux colonnes de nombres).", &f);
+    m_hName = new QLineEdit; m_hRef = new QLineEdit; m_hOrig = new QLineEdit; m_hUnit = new QLineEdit; m_hUnit->setPlaceholderText("dB re 1 V/µPa");
+    m_hPts = makeTable({"Fréquence (Hz)", "Sensibilité (dB re 1 V/µPa)"}, 8);
+    auto* imp = new QPushButton("Importer un CSV…");
+    connect(imp, &QPushButton::clicked, this, [this]() {
+        const QString fn = QFileDialog::getOpenFileName(this, "Courbe de sensibilité", QString(), "CSV (*.csv *.txt);;Tous (*)"); if (fn.isEmpty()) return;
+        QFile fi(fn); if (!fi.open(QIODevice::ReadOnly | QIODevice::Text)) { setStatus("Lecture impossible : " + fn, true); return; }
+        QTextStream in(&fi); QVector<QPair<double, double>> pts; int fCol = 0, sCol = 1; bool first = true;
+        while (!in.atEnd()) {
+            const QString line = in.readLine().trimmed(); if (line.isEmpty() || line.startsWith('#')) continue;
+            const QStringList c = line.split(QRegularExpression(line.contains(';') ? ";" : line.contains('\t') ? "\t" : ","));
+            if (first) { first = false; bool hdr = false;
+                for (int k = 0; k < c.size(); ++k) { const QString h = c[k].trimmed().toLower(); if (h.contains("freq")) { fCol = k; hdr = true; } else if (h.contains("sensib")) { sCol = k; hdr = true; } }
+                if (hdr) continue; }
+            double fv = 0, sv = 0; if (c.size() > std::max(fCol, sCol) && num(c[fCol], &fv) && num(c[sCol], &sv)) pts << qMakePair(fv, sv);
+        }
+        if (pts.size() < 2) { setStatus("CSV : moins de deux points lisibles.", true); return; }
+        m_hPts->setRowCount(0); for (const auto& pt : pts) { const int r = m_hPts->rowCount(); m_hPts->insertRow(r); setCell(m_hPts, r, 0, fmt(pt.first)); setCell(m_hPts, r, 1, fmt(pt.second)); }
+        setStatus(QString("%1 points importés : vérifiez puis cliquez sur « Enregistrer ».").arg(pts.size())); });
+    f->addRow("Nom", m_hName); f->addRow("Référence", m_hRef); f->addRow("Origine de la courbe", m_hOrig); f->addRow("Unité", m_hUnit);
+    f->addRow("Sensibilité", tableWithButtons(m_hPts, "Ajouter un point", imp));
+    m_forms->addWidget(p);
+    // --- transducteur
+    p = page("Transducteur", "Alimente la liste des émetteurs.", &f);
+    m_xName = new QLineEdit; m_xRef = new QLineEdit; m_xDesc = new QPlainTextEdit; m_xDesc->setFixedHeight(70);
+    f->addRow("Nom", m_xName); f->addRow("Référence", m_xRef); f->addRow("Description", m_xDesc);
+    m_forms->addWidget(p);
+    // --- cuve
+    p = page("Cuve", "Fiche de la cuve et ses calibrations de correction (réponse de la cuve), proposées dans Hydrophone › Géométrie et correction de cuve.", &f);
+    m_kName = new QLineEdit; m_kDesc = new QPlainTextEdit; m_kDesc->setFixedHeight(70);
+    f->addRow("Nom", m_kName); f->addRow("Description", m_kDesc);
+    {   // v62 : calibration de correction de cuve
+        auto* calHelp = new QLabel("Calibration de correction : réponse de la cuve pour UNE géométrie (distance, profondeurs). "
+                                   "Écart = mesure en cuve − valeur en champ libre, en dB (positif : la cuve renforce le signal). "
+                                   "Au moins deux points, fréquences strictement croissantes. Elle est enregistrée avec la cuve par « Enregistrer ».");
+        calHelp->setWordWrap(true); calHelp->setObjectName("help"); f->addRow(calHelp);
+        m_kCal = new QComboBox; m_kCalName = new QLineEdit; m_kCalName->setPlaceholderText("ex. Cuve de test — d 1 m, prof. 1 m");
+        m_kPts = makeTable({"Fréquence (Hz)", "Écart de la cuve (dB)"}, 6);
+        auto* kImp = new QPushButton("Importer un CSV…");
+        auto* kDel = new QPushButton("Supprimer cette calibration");
+        m_kPlot = new PlotView; m_kPlot->setLogX(true); m_kPlot->setLabels("fréquence (Hz)", "écart (dB)"); m_kPlot->setMinimumHeight(200);
+        f->addRow("Calibration", m_kCal); f->addRow("Nom de la calibration (indiquez la géométrie)", m_kCalName);
+        f->addRow("Points", tableWithButtons(m_kPts, "Ajouter un point", kImp)); f->addRow("Aperçu", m_kPlot); f->addRow(kDel);
+        connect(m_kCal, qOverload<int>(&QComboBox::activated), this, [this](int i) { showCalibration(i); });
+        connect(m_kPts, &QTableWidget::itemChanged, this, [this]() { updateCalPlot(); });
+        connect(m_kPts->model(), &QAbstractItemModel::rowsRemoved, this, [this]() { updateCalPlot(); });
+        connect(kDel, &QPushButton::clicked, this, &DbManagerPage::deleteCalibration);
+        connect(kImp, &QPushButton::clicked, this, [this]() {      // CSV : frequence ; ecart (ou deux colonnes de nombres) ; separateur ; , ou tabulation
+            const QString fn = QFileDialog::getOpenFileName(this, "Réponse de la cuve", QString(), "CSV (*.csv *.txt);;Tous (*)"); if (fn.isEmpty()) return;
+            QFile fi(fn); if (!fi.open(QIODevice::ReadOnly | QIODevice::Text)) { setStatus("Lecture impossible : " + fn, true); return; }
+            QTextStream in(&fi); QVector<QPair<double, double>> pts; int fCol = 0, sCol = 1; bool first = true;
+            while (!in.atEnd()) {
+                const QString line = in.readLine().trimmed(); if (line.isEmpty() || line.startsWith('#')) continue;
+                const QStringList c = line.split(QRegularExpression(line.contains(';') ? ";" : line.contains('\t') ? "\t" : ","));
+                if (first) { first = false; bool hdr = false;
+                    for (int k = 0; k < c.size(); ++k) { const QString h = c[k].trimmed().toLower();
+                        if (h.contains("freq")) { fCol = k; hdr = true; } else if (h.contains("ecart") || h.contains("écart") || h.contains("db") || h.contains("repons") || h.contains("répons")) { sCol = k; hdr = true; } }
+                    if (hdr) continue; }
+                double fv = 0, sv = 0; if (c.size() > std::max(fCol, sCol) && num(c[fCol], &fv) && num(c[sCol], &sv)) pts << qMakePair(fv, sv);
+            }
+            if (pts.size() < 2) { setStatus("CSV : moins de deux points lisibles.", true); return; }
+            QSignalBlocker b(m_kPts); m_kPts->setRowCount(0);
+            for (const auto& pt : pts) { const int r = m_kPts->rowCount(); m_kPts->insertRow(r); setCell(m_kPts, r, 0, fmt(pt.first)); setCell(m_kPts, r, 1, fmt(pt.second)); }
+            updateCalPlot();
+            setStatus(QString("%1 points importés : vérifiez, nommez la calibration puis cliquez sur « Enregistrer ».").arg(pts.size())); });
+    }
+    m_forms->addWidget(p);
+    // --- operateur
+    p = page("Opérateur", "Personnes qui enregistrent les configurations.", &f);
+    m_oNom = new QLineEdit; m_oPrenom = new QLineEdit; m_oLogin = new QLineEdit; m_oLogin->setPlaceholderText("facultatif");
+    f->addRow("Nom", m_oNom); f->addRow("Prénom", m_oPrenom); f->addRow("Identifiant de connexion", m_oLogin);
+    m_forms->addWidget(p);
+}
+
+void DbManagerPage::setStatus(const QString& t, bool error)
+{
+    m_status->setStyleSheet(QString("font-size:12px;color:%1;").arg(error ? "#ff7b72" : "#7ee787")); m_status->setText(t);
+}
+
+void DbManagerPage::reload()
+{
+    const QString path = m_dbPath();
+    m_loaded = true;
+    const int keep = m_cat; m_cats->blockSignals(true); m_cats->clear(); m_catOf.clear();
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        m_cats->blockSignals(false); m_items->clear(); setStatus("Aucune base Test.db : indiquez-la dans « Banc et opérateur ».", true); return; }
+    Conn c(path, false);
+    if (!c.db.isOpen()) { m_cats->blockSignals(false); setStatus("Ouverture impossible : " + c.db.lastError().text(), true); return; }
+    for (int k = 0; k < NCat; ++k) if (hasTable(c.db, kTable[k])) { m_cats->addItem(kLabel[k]); m_catOf << k; }
+    // etats_materiel : detection des colonnes
+    m_etCat.clear(); m_etId.clear(); m_etEtat.clear(); m_etNotes.clear(); m_etDate.clear();
+    if (hasTable(c.db, "etats_materiel")) for (const auto& col : columns(c.db, "etats_materiel")) {
+        const QString n = col.name.toLower(); if (col.pk) continue;
+        if (n.contains("categ")) m_etCat = col.name;
+        else if (n.contains("etat") || n.contains("état") || n == "statut") m_etEtat = col.name;
+        else if (n.contains("note")) m_etNotes = col.name;
+        else if (n.contains("date") || n.endsWith("_le")) m_etDate = col.name;
+        else if (n.endsWith("_id") || n.startsWith("id_") || n.contains("fiche") || n.contains("materiel")) m_etId = col.name;
+    }
+    m_cats->blockSignals(false);
+    int row = m_catOf.indexOf(keep); if (row < 0) row = 0;
+    if (m_catOf.isEmpty()) { m_items->clear(); setStatus("Aucune table de catalogue connue dans cette base.", true); return; }
+    m_cats->setCurrentRow(row); selectCategory(m_catOf[row]);
+}
+
+void DbManagerPage::selectCategory(int cat)
+{
+    m_cat = cat; m_forms->setCurrentIndex(cat);
+    const bool etat = !m_etCat.isEmpty() && !m_etId.isEmpty() && !m_etEtat.isEmpty() && cat != Oper;
+    m_etatBox->setVisible(etat);
+    m_list.clear(); m_items->blockSignals(true); m_items->clear();
+    Conn c(m_dbPath(), false);
+    if (c.db.isOpen()) {
+        QSqlQuery q(c.db); const QString t = kTable[cat], pk = pkOf(c.db, t);
+        const QString sql = cat == Oper ? QString("SELECT %1, \"Nom\", \"Prénom\" FROM %2 ORDER BY \"Nom\", \"Prénom\"").arg(qi(pk), qi(t))
+                                        : QString("SELECT %1, nom FROM %2 ORDER BY nom COLLATE NOCASE").arg(qi(pk), qi(t));
+        if (q.exec(sql)) while (q.next()) {
+            Item it; it.id = q.value(0).toLongLong();
+            it.name = cat == Oper ? (q.value(1).toString() + " " + q.value(2).toString()).trimmed() : q.value(1).toString();
+            m_list << it; m_items->addItem(it.name);
+        } else setStatus(t + " : " + q.lastError().text(), true);
+    }
+    m_items->blockSignals(false);
+    m_search->clear();
+    if (!m_list.isEmpty()) m_items->setCurrentRow(0); else newItem();
+}
+
+void DbManagerPage::clearForm()
+{
+    for (auto* e : {m_vName, m_vDate, m_cName, m_cSense, m_tName, m_hName, m_hRef, m_hOrig, m_hUnit, m_xName, m_xRef, m_kName, m_oNom, m_oPrenom, m_oLogin}) e->clear();
+    for (auto* t : {m_vRatios, m_vImp, m_cCal, m_hPts}) t->setRowCount(0);
+    for (auto* b : {m_vDiff, m_cImp1M, m_cImp50, m_cDC, m_cAC}) b->setChecked(false);
+    m_xDesc->clear(); m_kDesc->clear(); m_notes->clear(); m_etat->setCurrentIndex(0); m_cJson.clear();
+    if (m_kCal) {                                                     // v62
+        m_kCalIds.clear(); m_kCalNames.clear(); m_kCalData.clear();
+        { QSignalBlocker b(m_kCal); m_kCal->clear(); m_kCal->addItem("＋ Nouvelle calibration"); }
+        m_kCalName->clear(); { QSignalBlocker b(m_kPts); m_kPts->setRowCount(0); } updateCalPlot();
+    }
+    m_tType->setCurrentIndex(1); m_tMin->setValue(-20); m_tMax->setValue(120);
+}
+
+void DbManagerPage::newItem()
+{
+    m_items->blockSignals(true); m_items->clearSelection(); m_items->setCurrentRow(-1); m_items->blockSignals(false);
+    m_cur = Item(); clearForm();
+    if (m_cat == Volt) { m_vDiff->setChecked(true); m_vImp->insertRow(0); setCell(m_vImp, 0, 0, "1 MΩ"); }
+    m_saveBtn->setText("Ajouter à la base"); m_delBtn->setEnabled(false); m_usage->setVisible(false);
+    setStatus(QString("Nouvelle fiche « %1 » : remplissez puis cliquez sur « Ajouter à la base ».").arg(QString(kLabel[m_cat]).toLower()));
+    m_status->setStyleSheet("font-size:12px;color:#a8b3bf;");
+    m_usage->setVisible(false);
+}
+
+void DbManagerPage::selectItem(int row)
+{
+    if (row < 0 || row >= m_list.size()) return;
+    m_cur = m_list[row]; clearForm(); loadItem(m_cur);
+    m_saveBtn->setText("Enregistrer"); m_delBtn->setEnabled(true);
+    { Conn c(m_dbPath(), false); const QStringList u = c.db.isOpen() ? usedIn(c.db, m_cur.name) : QStringList();
+      m_usage->setObjectName(u.isEmpty() ? "usageFree" : "usage");
+      m_usage->setText(u.isEmpty() ? "Pas encore utilisé" : QString("✓ Utilisé dans %1 configuration%2").arg(u.size()).arg(u.size() > 1 ? "s" : ""));
+      m_usage->setToolTip(u.join("\n")); m_usage->style()->unpolish(m_usage); m_usage->style()->polish(m_usage); m_usage->setVisible(true); }
+    m_status->setText(QString());
+}
+
+void DbManagerPage::loadItem(const Item& it)
+{
+    Conn c(m_dbPath(), false); if (!c.db.isOpen()) return;
+    QSqlDatabase& db = c.db; QSqlQuery q(db); const QString t = kTable[m_cat], pk = qi(pkOf(db, t));
+    auto one = [&](const QString& cols) { q.prepare(QString("SELECT %1 FROM %2 WHERE %3 = ?").arg(cols, qi(t), pk)); q.addBindValue(it.id); return q.exec() && q.next(); };
+    const auto cols = columns(db, t);
+    auto col = [&](const QString& n) { return hasCol(cols, n) ? qi(n) : QString("NULL"); };
+    switch (m_cat) {
+    case Volt:
+        if (one(QString("nom, %1, %2").arg(col("differentielle"), col("date_calibration")))) {
+            m_vName->setText(q.value(0).toString()); m_vDiff->setChecked(q.value(1).toInt() != 0); m_vDate->setText(q.value(2).toString()); }
+        if (hasTable(db, "rapports_sonde")) { QSqlQuery r(db); r.prepare("SELECT rapport, facteur_attenuation FROM rapports_sonde WHERE sonde_id = ? ORDER BY facteur_attenuation"); r.addBindValue(it.id);
+            if (r.exec()) while (r.next()) { const int k = m_vRatios->rowCount(); m_vRatios->insertRow(k); setCell(m_vRatios, k, 0, r.value(0).toString());
+                                             setCell(m_vRatios, k, 1, r.value(1).isNull() ? QString() : fmt(r.value(1).toDouble())); } }
+        if (hasTable(db, "impedances_sonde")) { QSqlQuery r(db); r.prepare("SELECT impedance FROM impedances_sonde WHERE sonde_id = ?"); r.addBindValue(it.id);
+            if (r.exec()) while (r.next()) { const int k = m_vImp->rowCount(); m_vImp->insertRow(k); setCell(m_vImp, k, 0, r.value(0).toString()); } }
+        break;
+    case Curr: {
+        if (!one("nom, caracteristiques")) break;
+        m_cName->setText(q.value(0).toString());
+        const QJsonObject o = QJsonDocument::fromJson(q.value(1).toString().toUtf8()).object(); m_cJson = o.toVariantMap();
+        CurrentProbe cp; parseCurrentProbe(o, &cp);
+        for (int k = 0; k < cp.calNames.size(); ++k) { m_cCal->insertRow(k); setCell(m_cCal, k, 0, cp.calNames[k]);
+            setCell(m_cCal, k, 1, std::isfinite(cp.calSens.value(k)) ? fmt(cp.calSens[k]) + " V/A" : QString()); }
+        for (const QString& z : cp.impedances) { const QString u = z.toUpper(); if (u.contains("50")) m_cImp50->setChecked(true); if (u.contains("M")) m_cImp1M->setChecked(true); }
+        m_cDC->setChecked(cp.couplings.contains("DC")); m_cAC->setChecked(cp.couplings.contains("AC")); m_cSense->setText(cp.sense);
+        break; }
+    case Temp:
+        if (one("nom, type_thermocouple, minimum_c, maximum_c")) {
+            m_tName->setText(q.value(0).toString()); m_tType->setCurrentText(q.value(1).toString().trimmed().toUpper());
+            m_tMin->setValue(q.value(2).toDouble()); m_tMax->setValue(q.value(3).toDouble()); }
+        break;
+    case Hydro:
+        if (one(QString("nom, %1, %2, %3").arg(col("reference"), col("origine_courbe"), col("unite_sensibilite")))) {
+            m_hName->setText(q.value(0).toString()); m_hRef->setText(q.value(1).toString()); m_hOrig->setText(q.value(2).toString()); m_hUnit->setText(q.value(3).toString()); }
+        if (hasTable(db, "sensibilites_hydrophones")) { QSqlQuery r(db); r.prepare("SELECT frequence_hz, sensibilite_db FROM sensibilites_hydrophones WHERE hydrophone_id = ? ORDER BY frequence_hz"); r.addBindValue(it.id);
+            if (r.exec()) while (r.next()) { const int k = m_hPts->rowCount(); m_hPts->insertRow(k); setCell(m_hPts, k, 0, fmt(r.value(0).toDouble())); setCell(m_hPts, k, 1, fmt(r.value(1).toDouble())); } }
+        break;
+    case Transd:
+        if (one(QString("nom, %1, %2").arg(col("reference"), col("description")))) { m_xName->setText(q.value(0).toString()); m_xRef->setText(q.value(1).toString()); m_xDesc->setPlainText(q.value(2).toString()); }
+        break;
+    case Cuve:
+        if (one(QString("nom, %1").arg(col("description")))) { m_kName->setText(q.value(0).toString()); m_kDesc->setPlainText(q.value(1).toString()); }
+        loadCalibrations(db, m_kName->text().trimmed(), m_kSavedCal); m_kSavedCal = -1;     // v62
+        break;
+    case Oper:
+        if (one(QString("\"Nom\", \"Prénom\", %1").arg(col("Identifiant_connexion")))) { m_oNom->setText(q.value(0).toString()); m_oPrenom->setText(q.value(1).toString()); m_oLogin->setText(q.value(2).toString()); }
+        break;
+    }
+    if (m_etatBox->isVisible()) loadEtat(db, it.id);
+}
+
+// Categorie stockee dans etats_materiel : valeur deja employee dans la table si elle correspond, sinon cle par defaut.
+static QString etatCategory(QSqlDatabase& db, const QString& catCol, int cat)
+{
+    QSqlQuery q(db);
+    if (q.exec(QString("SELECT DISTINCT %1 FROM etats_materiel").arg(qi(catCol))))
+        while (q.next()) { const QString v = q.value(0).toString(); if (!v.isEmpty() && v.contains(kEtatWord[cat], Qt::CaseInsensitive)) return v; }
+    return kEtatKey[cat];
+}
+
+void DbManagerPage::loadEtat(QSqlDatabase& db, qint64 id)
+{
+    QSqlQuery q(db);
+    q.prepare(QString("SELECT %1, %2 FROM etats_materiel WHERE %3 = ? AND %4 = ?").arg(qi(m_etEtat), m_etNotes.isEmpty() ? "NULL" : qi(m_etNotes), qi(m_etCat), qi(m_etId)));
+    q.addBindValue(etatCategory(db, m_etCat, m_cat)); q.addBindValue(id);
+    if (q.exec() && q.next()) { const int k = m_etat->findText(q.value(0).toString(), Qt::MatchFixedString); m_etat->setCurrentIndex(k >= 0 ? k : 0); m_notes->setPlainText(q.value(1).toString()); }
+}
+
+bool DbManagerPage::saveEtat(QSqlDatabase& db, qint64 id, QString* err)
+{
+    if (!m_etatBox->isVisible()) return true;
+    const QString cat = etatCategory(db, m_etCat, m_cat);
+    if (!exec(db, QString("DELETE FROM etats_materiel WHERE %1 = ? AND %2 = ?").arg(qi(m_etCat), qi(m_etId)), {cat, id}, err)) return false;
+    if (m_etat->currentIndex() == 0 && m_notes->toPlainText().trimmed().isEmpty()) return true;
+    QVariantMap v{{m_etCat, cat}, {m_etId, id}, {m_etEtat, m_etat->currentText()}};
+    if (!m_etNotes.isEmpty()) v[m_etNotes] = m_notes->toPlainText().trimmed();
+    if (!m_etDate.isEmpty()) v[m_etDate] = QDateTime::currentDateTime().toString(Qt::ISODate);
+    qint64 nid = -1; return upsert(db, "etats_materiel", &nid, v, err);
+}
+
+QStringList DbManagerPage::usedIn(QSqlDatabase& db, const QString& name) const
+{
+    QStringList l; if (name.trimmed().isEmpty() || !hasTable(db, "configurations_banc_ihm")) return l;
+    QSqlQuery q(db);
+    if (m_cat == Oper) {
+        q.prepare("SELECT nom FROM configurations_banc_ihm WHERE operateur_id = ?"); q.addBindValue(m_cur.id);
+    } else {
+        QString n = name; n.replace('"', "\\\"");
+        q.prepare("SELECT nom FROM configurations_banc_ihm WHERE instr(contenu, ?) > 0"); q.addBindValue("\"" + n + "\"");
+    }
+    if (q.exec()) while (q.next()) l << q.value(0).toString();
+    return l;
+}
+
+bool DbManagerPage::backup(QString* err)
+{
+    const QString path = m_dbPath(), bak = path + ".bak";
+    QFile::remove(bak);
+    if (!QFile::copy(path, bak)) { *err = "copie de sauvegarde impossible : " + bak; return false; }
+    return true;
+}
+
+bool DbManagerPage::writeItem(QSqlDatabase& db, qint64* id, QString* err)
+{
+    const QString t = kTable[m_cat];
+    auto fail = [&](const QString& m) { *err = m; return false; };
+    switch (m_cat) {
+    case Volt: {
+        const QString n = m_vName->text().trimmed(); if (n.isEmpty()) return fail("Nom obligatoire.");
+        const QString d = m_vDate->text().trimmed();
+        if (!d.isEmpty() && !QDate::fromString(d, "dd/MM/yyyy").isValid()) return fail("Date de calibration : format JJ/MM/AAAA attendu.");
+        QVector<QPair<QString, double>> ratios;
+        for (int r = 0; r < m_vRatios->rowCount(); ++r) {
+            const QString lab = cell(m_vRatios, r, 0), fs = cell(m_vRatios, r, 1); if (lab.isEmpty() && fs.isEmpty()) continue;
+            double fv = 0;
+            if (fs.isEmpty()) {   // facteur deduit du rapport a:b -> b/a (1:100 -> 100 ; 1:0,1 -> 0,1)
+                const QStringList ab = QString(lab).replace(',', '.').split(':'); double a = 0, b = 0;
+                if (ab.size() == 2 && num(ab[0], &a) && num(ab[1], &b) && a > 0 && b > 0) fv = b / a;
+            } else if (!num(fs, &fv)) fv = 0;
+            if (!(fv > 0)) return fail(QString("Atténuation « %1 » : facteur positif obligatoire (ex. 100).").arg(lab));
+            ratios << qMakePair(lab.isEmpty() ? QString("1:%1").arg(fmt(fv)) : lab, fv);
+        }
+        if (ratios.isEmpty()) return fail("Au moins une atténuation est nécessaire.");
+        if (!upsert(db, t, id, {{"nom", n}, {"differentielle", m_vDiff->isChecked() ? 1 : 0}, {"date_calibration", d.isEmpty() ? QVariant() : QVariant(d)}}, err)) return false;
+        if (hasTable(db, "rapports_sonde")) {
+            if (!exec(db, "DELETE FROM rapports_sonde WHERE sonde_id = ?", {*id}, err)) return false;
+            for (const auto& r : ratios) { qint64 rid = -1; if (!upsert(db, "rapports_sonde", &rid, {{"sonde_id", *id}, {"rapport", r.first}, {"facteur_attenuation", r.second}}, err)) return false; }
+        }
+        if (hasTable(db, "impedances_sonde")) {
+            if (!exec(db, "DELETE FROM impedances_sonde WHERE sonde_id = ?", {*id}, err)) return false;
+            for (int r = 0; r < m_vImp->rowCount(); ++r) { const QString z = cell(m_vImp, r, 0); if (z.isEmpty()) continue;
+                qint64 rid = -1; if (!upsert(db, "impedances_sonde", &rid, {{"sonde_id", *id}, {"impedance", z}}, err)) return false; }
+        }
+        return true; }
+    case Curr: {
+        const QString n = m_cName->text().trimmed(); if (n.isEmpty()) return fail("Nom obligatoire.");
+        // on garde la forme JSON existante (cles des calibres, nombre ou texte) et les cles non gerees ici
+        QJsonObject o = QJsonObject::fromVariantMap(m_cJson);
+        QString nameKey = "libelle", sensKey = "sensibilite"; bool numeric = true;
+        auto learn = [&](const QJsonValue& cal) {
+            if (!cal.isArray() || cal.toArray().isEmpty() || !cal.toArray().first().isObject()) return false;
+            const QJsonObject c0 = cal.toArray().first().toObject();
+            for (const char* k : {"libelle", "libelle_calibre", "calibre", "nom", "label", "plage", "name"}) if (c0.contains(k)) { nameKey = k; break; }
+            for (const char* k : {"sensibilite", "sensibilite_v_par_a", "sensibilite_v_a", "sensibilite_V_A", "sensibilite_V_par_A", "sensibilité", "sensitivity", "v_par_a", "valeur"})
+                if (c0.contains(k)) { sensKey = k; numeric = c0[k].isDouble(); break; }
+            return true; };
+        if (!learn(o["calibres"])) {   // sinon : forme d'une autre sonde de la base
+            QSqlQuery q(db); if (q.exec("SELECT caracteristiques FROM sondes_courant")) while (q.next()) if (learn(QJsonDocument::fromJson(q.value(0).toString().toUtf8()).object()["calibres"])) break; }
+        QJsonArray cals;
+        for (int r = 0; r < m_cCal->rowCount(); ++r) {
+            const QString lab = cell(m_cCal, r, 0), ss = cell(m_cCal, r, 1); if (lab.isEmpty() && ss.isEmpty()) continue;
+            const double s = parseSensitivity(QJsonValue(ss)); if (!(s > 0)) return fail(QString("Calibre « %1 » : sensibilité positive obligatoire (ex. 0,1 V/A ou 100 mV/A).").arg(lab));
+            QJsonObject c; c[nameKey] = lab.isEmpty() ? QString("%1 A").arg(fmt(1 / s)) : lab;
+            if (numeric) c[sensKey] = s; else c[sensKey] = ss; cals.append(c);
+        }
+        if (cals.isEmpty()) return fail("Au moins un calibre avec sa sensibilité est nécessaire.");
+        o["calibres"] = cals; o.remove("calibre_sonde");
+        QJsonArray imps; if (m_cImp1M->isChecked()) imps.append("1 MΩ"); if (m_cImp50->isChecked()) imps.append("50 Ω");
+        if (!imps.isEmpty()) { const QString k = o.contains("impedance") && !o.contains("impedances") ? "impedance" : "impedances"; o[k] = imps; }
+        QJsonArray cps; if (m_cDC->isChecked()) cps.append("DC"); if (m_cAC->isChecked()) cps.append("AC");
+        if (!cps.isEmpty()) { const QString k = o.contains("couplage") && !o.contains("couplages") ? "couplage" : "couplages"; o[k] = cps; }
+        if (!m_cSense->text().trimmed().isEmpty()) o["sens_mesure"] = m_cSense->text().trimmed(); else o.remove("sens_mesure");
+        return upsert(db, t, id, {{"nom", n}, {"caracteristiques", QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))}}, err); }
+    case Temp: {
+        const QString n = m_tName->text().trimmed(); if (n.isEmpty()) return fail("Nom obligatoire.");
+        if (!(m_tMax->value() > m_tMin->value())) return fail("La température maximale doit être supérieure à la minimale.");
+        return upsert(db, t, id, {{"nom", n}, {"type_thermocouple", m_tType->currentText()}, {"minimum_c", m_tMin->value()}, {"maximum_c", m_tMax->value()}}, err); }
+    case Hydro: {
+        const QString n = m_hName->text().trimmed(); if (n.isEmpty()) return fail("Nom obligatoire.");
+        QVector<QPair<double, double>> pts; double last = -1e300;
+        for (int r = 0; r < m_hPts->rowCount(); ++r) {
+            const QString a = cell(m_hPts, r, 0), b = cell(m_hPts, r, 1); if (a.isEmpty() && b.isEmpty()) continue;
+            double fv = 0, sv = 0; if (!num(a, &fv) || !num(b, &sv)) return fail(QString("Point %1 : nombres attendus.").arg(r + 1));
+            if (!(fv > last)) return fail(QString("Point %1 : les fréquences doivent être strictement croissantes.").arg(r + 1));
+            last = fv; pts << qMakePair(fv, sv);
+        }
+        if (pts.size() < 2) return fail("Au moins deux points de sensibilité sont nécessaires.");
+        if (!upsert(db, t, id, {{"nom", n}, {"reference", m_hRef->text().trimmed()}, {"origine_courbe", m_hOrig->text().trimmed()},
+                                {"unite_sensibilite", m_hUnit->text().trimmed().isEmpty() ? QString("dB re 1 V/µPa") : m_hUnit->text().trimmed()}}, err)) return false;
+        if (hasTable(db, "sensibilites_hydrophones")) {
+            if (!exec(db, "DELETE FROM sensibilites_hydrophones WHERE hydrophone_id = ?", {*id}, err)) return false;
+            for (const auto& p : pts) { qint64 rid = -1; if (!upsert(db, "sensibilites_hydrophones", &rid, {{"hydrophone_id", *id}, {"frequence_hz", p.first}, {"sensibilite_db", p.second}}, err)) return false; }
+        }
+        return true; }
+    case Transd: {
+        const QString n = m_xName->text().trimmed(); if (n.isEmpty()) return fail("Nom obligatoire.");
+        if (m_xRef->text().trimmed().isEmpty()) return fail("Référence obligatoire.");
+        return upsert(db, t, id, {{"nom", n}, {"reference", m_xRef->text().trimmed()}, {"description", m_xDesc->toPlainText().trimmed()}}, err); }
+    case Cuve: {
+        const QString n = m_kName->text().trimmed(); if (n.isEmpty()) return fail("Nom obligatoire.");
+        if (!upsert(db, t, id, {{"nom", n}, {"description", m_kDesc->toPlainText().trimmed()}}, err)) return false;
+        if (*id >= 0 && !m_cur.name.isEmpty() && m_cur.name != n && hasTable(db, "calibrations_cuve")) {   // v62 : cuve renommee -> calibrations suivent
+            QSqlQuery q(db); QVector<QPair<qint64, QString>> upd;
+            if (q.exec("SELECT id, caracteristiques FROM calibrations_cuve")) while (q.next()) {
+                QJsonObject o = QJsonDocument::fromJson(q.value(1).toString().toUtf8()).object();
+                if (o.value("cuve").toString() == m_cur.name) { o["cuve"] = n; upd << qMakePair(q.value(0).toLongLong(), QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))); } }
+            for (const auto& u : upd) if (!exec(db, "UPDATE calibrations_cuve SET caracteristiques = ? WHERE id = ?", {u.second, u.first}, err)) return false;
+        }
+        return saveCalibration(db, n, err); }
+    case Oper: {
+        if (m_oNom->text().trimmed().isEmpty() || m_oPrenom->text().trimmed().isEmpty()) return fail("Nom et prénom obligatoires.");
+        QVariantMap v{{"Nom", m_oNom->text().trimmed()}, {"Prénom", m_oPrenom->text().trimmed()}};
+        if (!m_oLogin->text().trimmed().isEmpty()) v["Identifiant_connexion"] = m_oLogin->text().trimmed();
+        return upsert(db, t, id, v, err); }
+    }
+    return fail("catégorie inconnue");
+}
+
+void DbManagerPage::save()
+{
+    const QString path = m_dbPath();
+    if (path.isEmpty() || !QFileInfo::exists(path)) { setStatus("Aucune base Test.db.", true); return; }
+    QString err;
+    {   // controles avant ecriture (fiche utilisee, doublon de nom)
+        Conn c(path, false); if (!c.db.isOpen()) { setStatus(c.db.lastError().text(), true); return; }
+        const QString newName = m_cat == Oper ? (m_oNom->text() + " " + m_oPrenom->text()).trimmed()
+                              : QList<QLineEdit*>{m_vName, m_cName, m_tName, m_hName, m_xName, m_kName}.value(m_cat)->text().trimmed();
+        if (m_cat != Oper) {
+            QSqlQuery q(c.db); q.prepare(QString("SELECT %1 FROM %2 WHERE nom = ?").arg(qi(pkOf(c.db, kTable[m_cat])), qi(kTable[m_cat]))); q.addBindValue(newName);
+            if (q.exec()) while (q.next()) if (q.value(0).toLongLong() != m_cur.id) { setStatus(QString("Une fiche « %1 » existe déjà dans cette catégorie.").arg(newName), true); return; }
+        }
+        if (m_cur.id >= 0 && m_cat != Oper) {
+            const QStringList used = usedIn(c.db, m_cur.name);
+            if (!used.isEmpty() && newName != m_cur.name) {
+                setStatus(QString("Renommage refusé : « %1 » est utilisée par %2 configuration(s) enregistrée(s) (%3).").arg(m_cur.name).arg(used.size()).arg(used.mid(0, 3).join(", ")), true); return; }
+            if (!used.isEmpty() && QMessageBox::question(this, "Fiche utilisée",
+                    QString("« %1 » est utilisée par %2 configuration(s) enregistrée(s) :\n%3\n\nModifier ses caractéristiques changera ces configurations au prochain chargement. Continuer ?")
+                        .arg(m_cur.name).arg(used.size()).arg(used.mid(0, 6).join("\n"))) != QMessageBox::Yes) return;
+        }
+    }
+    if (!backup(&err)) { setStatus(err, true); return; }
+    qint64 id = m_cur.id; bool ok = false;
+    {
+        Conn c(path, true); if (!c.db.isOpen()) { setStatus(c.db.lastError().text(), true); return; }
+        QSqlQuery(c.db).exec("PRAGMA foreign_keys = ON");
+        if (!c.db.transaction()) { setStatus(c.db.lastError().text(), true); return; }
+        ok = writeItem(c.db, &id, &err) && saveEtat(c.db, id, &err);
+        if (ok) ok = c.db.commit(); else c.db.rollback();
+        if (ok == false && err.isEmpty()) err = c.db.lastError().text();
+    }
+    if (!ok) { setStatus("Non enregistré : " + err, true); return; }
+    const bool created = m_cur.id < 0;
+    selectCategory(m_cat);
+    for (int k = 0; k < m_list.size(); ++k) if (m_list[k].id == id) { m_items->setCurrentRow(k); break; }
+    setStatus(QString("%1 dans %2 (copie de sécurité : %3).").arg(created ? "Fiche ajoutée" : "Modifications enregistrées", QFileInfo(path).fileName(), QFileInfo(path + ".bak").fileName()));
+    emit catalogChanged();
+}
+
+// ============================================================================ v62 : calibrations de cuve
+void DbManagerPage::loadCalibrations(QSqlDatabase& db, const QString& cuve, qint64 select)
+{
+    m_kCalIds.clear(); m_kCalNames.clear(); m_kCalData.clear();
+    if (!cuve.isEmpty() && hasTable(db, "calibrations_cuve")) {
+        QSqlQuery q(db);
+        if (q.exec("SELECT id, nom, caracteristiques FROM calibrations_cuve ORDER BY id")) while (q.next()) {
+            const QString n = q.value(1).toString(); const QJsonObject o = QJsonDocument::fromJson(q.value(2).toString().toUtf8()).object();
+            const QString owner = o.value("cuve").toString();
+            // rattachee par la cle "cuve" ; une calibration ancienne sans cette cle est rattachee si son nom commence par celui de la cuve
+            if (owner == cuve || (owner.isEmpty() && n.startsWith(cuve))) { m_kCalIds << q.value(0).toLongLong(); m_kCalNames << n; m_kCalData << o; }
+        }
+    }
+    int idx = 0; for (int i = 0; i < m_kCalIds.size(); ++i) if (m_kCalIds[i] == select) idx = i;
+    { QSignalBlocker b(m_kCal); m_kCal->clear(); m_kCal->addItems(m_kCalNames); m_kCal->addItem("＋ Nouvelle calibration"); m_kCal->setCurrentIndex(idx); }
+    showCalibration(idx);
+}
+
+void DbManagerPage::showCalibration(int i)
+{
+    QSignalBlocker b(m_kPts); m_kPts->setRowCount(0);
+    if (i >= 0 && i < m_kCalIds.size()) {
+        m_kCalName->setText(m_kCalNames[i]);
+        for (const auto& e : m_kCalData[i].value("courbe").toArray()) {
+            const QJsonArray pt = e.toArray(); const int r = m_kPts->rowCount(); m_kPts->insertRow(r);
+            setCell(m_kPts, r, 0, fmt(pt.at(0).toDouble())); setCell(m_kPts, r, 1, fmt(pt.at(1).toDouble())); }
+    } else m_kCalName->clear();
+    updateCalPlot();
+}
+
+void DbManagerPage::updateCalPlot()
+{
+    if (!m_kPlot) return;
+    QVector<QPointF> pts;
+    for (int r = 0; r < m_kPts->rowCount(); ++r) { double f, d; if (num(cell(m_kPts, r, 0), &f) && num(cell(m_kPts, r, 1), &d) && f > 0) pts << QPointF(f, d); }
+    std::sort(pts.begin(), pts.end(), [](const QPointF& a, const QPointF& b) { return a.x() < b.x(); });
+    if (pts.size() < 2) { m_kPlot->clear(); m_kPlot->setMessage("Au moins deux points (fréquence, écart) pour tracer la réponse de la cuve"); }
+    else m_kPlot->setCurve(pts, "#00d4ff");
+}
+
+// appelee dans la transaction de « Enregistrer » (fiche cuve) : rien a faire si aucun point et aucun nom
+bool DbManagerPage::saveCalibration(QSqlDatabase& db, const QString& cuve, QString* err)
+{
+    QJsonArray pts; double prev = 0; int n = 0;
+    for (int r = 0; r < m_kPts->rowCount(); ++r) {
+        const QString a = cell(m_kPts, r, 0), b = cell(m_kPts, r, 1); if (a.isEmpty() && b.isEmpty()) continue;
+        double f = 0, d = 0;
+        if (!num(a, &f) || !num(b, &d)) { *err = QString("Calibration, ligne %1 : fréquence et écart numériques attendus.").arg(r + 1); return false; }
+        if (f <= 0 || (n > 0 && f <= prev)) { *err = QString("Calibration, ligne %1 : fréquences positives et strictement croissantes.").arg(r + 1); return false; }
+        pts.append(QJsonArray{f, d}); prev = f; ++n;
+    }
+    const int i = m_kCal->currentIndex(); const bool existing = i >= 0 && i < m_kCalIds.size();
+    const QString name = m_kCalName->text().trimmed();
+    if (n == 0 && name.isEmpty()) return true;                         // pas de calibration saisie
+    if (n < 2) { *err = "Calibration : au moins deux points (fréquence, écart)."; return false; }
+    if (name.isEmpty()) { *err = "Calibration : donnez-lui un nom qui indique la géométrie (ex. « d 1 m, prof. 1 m »)."; return false; }
+    if (!hasTable(db, "calibrations_cuve") &&
+        !exec(db, "CREATE TABLE calibrations_cuve(id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT, caracteristiques TEXT)", {}, err)) return false;
+    qint64 id = existing ? m_kCalIds[i] : -1;
+    { QSqlQuery q(db); q.prepare("SELECT id FROM calibrations_cuve WHERE nom = ?"); q.addBindValue(name);
+      if (q.exec()) while (q.next()) if (q.value(0).toLongLong() != id) { *err = QString("Une calibration « %1 » existe déjà.").arg(name); return false; } }
+    if (existing && name != m_kCalNames[i]) {                          // renommage : refuse si une configuration utilise l'ancien nom
+        const QStringList used = usedIn(db, m_kCalNames[i]);
+        if (!used.isEmpty()) { *err = QString("Renommage de la calibration refusé : « %1 » est utilisée par %2 configuration(s) (%3).").arg(m_kCalNames[i]).arg(used.size()).arg(used.mid(0, 3).join(", ")); return false; }
+    }
+    QJsonObject o = existing ? m_kCalData[i] : QJsonObject();          // cles non gerees ici conservees
+    o["cuve"] = cuve; o["courbe"] = pts;
+    if (!upsert(db, "calibrations_cuve", &id, {{"nom", name}, {"caracteristiques", QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))}}, err)) return false;
+    m_kSavedCal = id;
+    return true;
+}
+
+void DbManagerPage::deleteCalibration()
+{
+    const int i = m_kCal->currentIndex();
+    if (i < 0 || i >= m_kCalIds.size()) { showCalibration(-1); return; }      // « nouvelle » : on vide la saisie
+    const QString path = m_dbPath(), name = m_kCalNames[i]; QString err;
+    {
+        Conn c(path, false); if (!c.db.isOpen()) { setStatus(c.db.lastError().text(), true); return; }
+        const QStringList used = usedIn(c.db, name);
+        if (!used.isEmpty()) { setStatus(QString("Suppression refusée : la calibration « %1 » est utilisée par %2 configuration(s) (%3).").arg(name).arg(used.size()).arg(used.mid(0, 3).join(", ")), true); return; }
+    }
+    if (QMessageBox::question(this, "Supprimer", QString("Supprimer la calibration « %1 » de la base ?").arg(name)) != QMessageBox::Yes) return;
+    if (!backup(&err)) { setStatus(err, true); return; }
+    {
+        Conn c(path, true); if (!c.db.isOpen()) { setStatus(c.db.lastError().text(), true); return; }
+        if (!exec(c.db, "DELETE FROM calibrations_cuve WHERE id = ?", {m_kCalIds[i]}, &err)) { setStatus("Suppression impossible : " + err, true); return; }
+        loadCalibrations(c.db, m_kName->text().trimmed());
+    }
+    setStatus(QString("Calibration « %1 » supprimée (copie de sécurité : %2).").arg(name, QFileInfo(path + ".bak").fileName()));
+    emit catalogChanged();
+}
+
+void DbManagerPage::deleteItem()
+{
+    if (m_cur.id < 0) return;
+    if (m_cat == Cuve && !m_kCalIds.isEmpty()) {                      // v62 : pas de calibration orpheline
+        setStatus(QString("Suppression refusée : la cuve « %1 » a %2 calibration(s). Supprimez-les d’abord (« Supprimer cette calibration »).").arg(m_cur.name).arg(m_kCalIds.size()), true); return; }
+    const QString path = m_dbPath(); QString err;
+    {
+        Conn c(path, false); if (!c.db.isOpen()) { setStatus(c.db.lastError().text(), true); return; }
+        const QStringList used = usedIn(c.db, m_cur.name);
+        if (!used.isEmpty()) { setStatus(QString("Suppression refusée : « %1 » est utilisée par %2 configuration(s) enregistrée(s) (%3).").arg(m_cur.name).arg(used.size()).arg(used.mid(0, 3).join(", ")), true); return; }
+    }
+    if (QMessageBox::question(this, "Supprimer", QString("Supprimer « %1 » et ses détails (atténuations, points de sensibilité, état) de la base ?").arg(m_cur.name)) != QMessageBox::Yes) return;
+    if (!backup(&err)) { setStatus(err, true); return; }
+    bool ok = false;
+    {
+        Conn c(path, true); if (!c.db.isOpen()) { setStatus(c.db.lastError().text(), true); return; }
+        if (!c.db.transaction()) { setStatus(c.db.lastError().text(), true); return; }
+        ok = true;
+        auto del = [&](const QString& t, const QString& col) { if (ok && hasTable(c.db, t)) ok = exec(c.db, QString("DELETE FROM %1 WHERE %2 = ?").arg(qi(t), qi(col)), {m_cur.id}, &err); };
+        if (m_cat == Volt) { del("rapports_sonde", "sonde_id"); del("impedances_sonde", "sonde_id"); }
+        if (m_cat == Hydro) del("sensibilites_hydrophones", "hydrophone_id");
+        if (ok && m_etatBox->isVisible()) ok = exec(c.db, QString("DELETE FROM etats_materiel WHERE %1 = ? AND %2 = ?").arg(qi(m_etCat), qi(m_etId)),
+                                                    {etatCategory(c.db, m_etCat, m_cat), m_cur.id}, &err);
+        del(kTable[m_cat], pkOf(c.db, kTable[m_cat]));
+        if (ok) ok = c.db.commit(); else c.db.rollback();
+    }
+    if (!ok) { setStatus("Suppression impossible : " + err, true); return; }
+    const QString gone = m_cur.name; selectCategory(m_cat);
+    setStatus(QString("« %1 » supprimée (copie de sécurité : %2).").arg(gone, QFileInfo(path + ".bak").fileName()));
+    emit catalogChanged();
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ACOUSTIMETER — CALIBRATIONS DE CORRECTION DE CUVE DANS « GESTION DE LA BASE › CUVES »
 Modification v62 · 2 fichiers : include/DbManagerPage.h, src/DbManagerPage.cpp
 Compilé sans erreur et essayé sur une copie de Test.db (enregistrement, relecture, aperçu).

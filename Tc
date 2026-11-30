@@ -1,0 +1,342 @@
+ACOUSTIMETER — CALIBRATIONS DE CORRECTION DE CUVE DANS « GESTION DE LA BASE › CUVES »
+Modification v62 · 2 fichiers : include/DbManagerPage.h, src/DbManagerPage.cpp
+Compilé sans erreur et essayé sur une copie de Test.db (enregistrement, relecture, aperçu).
+
+CE QUE ÇA AJOUTE
+  Dans Gestion de la base › Cuves, sous Nom et Description, une partie
+  « Calibration de correction » :
+    - Calibration : liste des calibrations de cette cuve + « ＋ Nouvelle calibration »
+      (une cuve peut en avoir plusieurs : une par géométrie) ;
+    - Nom de la calibration : c'est ce nom qui apparaît ensuite dans
+      Hydrophone › Géométrie et correction de cuve › Calibration ;
+    - Points : tableau Fréquence (Hz) / Écart de la cuve (dB), + Ajouter un point,
+      ✕ par ligne, Importer un CSV… ;
+    - Aperçu : la courbe, axe des fréquences logarithmique ;
+    - Supprimer cette calibration.
+  « Enregistrer » écrit la cuve ET la calibration affichée, dans la même
+  transaction, avec la copie de sécurité Test.db.bak comme pour les autres fiches.
+
+STOCKAGE (aucun changement de schéma)
+  Table calibrations_cuve (id, nom, caracteristiques), déjà lue par Acoustimeter.
+  caracteristiques = {"cuve": "<nom de la cuve>", "courbe": [[f_Hz, écart_dB], ...]}
+  La clé "cuve" rattache la calibration à sa cuve. Une calibration ancienne sans
+  cette clé (ex. insérée à la main en SQL) est rattachée si son nom commence par
+  le nom de la cuve. Si la table n'existe pas, elle est créée au 1er enregistrement.
+
+CONTRÔLES
+  - au moins 2 points, fréquences > 0 et strictement croissantes, valeurs numériques
+    (virgule ou point accepté) ; lignes entièrement vides ignorées ;
+  - nom obligatoire et unique ;
+  - renommer ou supprimer une calibration utilisée par une configuration
+    enregistrée est refusé (même règle que pour les fiches) ;
+  - supprimer une cuve qui a encore des calibrations est refusé ;
+  - renommer une cuve : ses calibrations la suivent (clé "cuve" mise à jour).
+  Aucune saisie de calibration (ni point, ni nom) : seule la fiche cuve est écrite.
+
+IMPORT CSV
+  Séparateur ; , ou tabulation. Ligne d'en-tête facultative : une colonne dont le
+  nom contient « freq » et une contenant « ecart », « écart », « db » ou « reponse ».
+  Sans en-tête : 1re colonne = fréquence, 2e = écart. Lignes vides ou commençant
+  par # ignorées. Exemple :
+      frequence_hz;ecart_db
+      20;0
+      1000;0,5
+      5000;2,1
+      20000;-1,8
+
+APRÈS ENREGISTREMENT
+  La Configuration recharge le catalogue (comme pour les autres fiches) : la
+  calibration est proposée tout de suite dans Hydrophone › Géométrie et correction
+  de cuve. Rappel : la bande f min / f max de cet écran doit être comprise dans la
+  bande de la calibration (ex. 20 Hz … 20 000 Hz).
+
+COMMENT LIRE LES BLOCS
+  Lignes commençant par un espace : existantes, pour se repérer.
+  « - » : à supprimer.   « + » : à ajouter (sans le +).
+
+
+==============================================================================
+1. En-tête — includes
+==============================================================================
+Ajouter les deux includes (QJsonObject et QVector servent aux nouveaux membres).
+
+  >>> Fichier : include/DbManagerPage.h   (vers la ligne 5)
+  --------------------------------------------------------------------------
+   // est citee dans une configuration enregistree (configurations_banc_ihm.contenu) ; ecriture en transaction.
+   #include <QWidget>
+   #include <QVariantMap>
+  +#include <QJsonObject>
+  +#include <QVector>
+   #include <functional>
+   
+   class QListWidget; class QStackedWidget; class QLabel; class QLineEdit; class QTableWidget; class QComboBox;
+  --------------------------------------------------------------------------
+
+==============================================================================
+2. En-tête — nouveaux membres et fonctions
+==============================================================================
+Sous la ligne des champs de la cuve (m_kName, m_kDesc).
+
+  >>> Fichier : include/DbManagerPage.h   (vers la ligne 60)
+  --------------------------------------------------------------------------
+       // transducteur, cuve
+       QLineEdit *m_xName, *m_xRef; QPlainTextEdit* m_xDesc;
+       QLineEdit* m_kName; QPlainTextEdit* m_kDesc;
+  +    // v62 : calibrations de correction de cuve (table calibrations_cuve), rattachees a la cuve par la cle JSON "cuve"
+  +    QComboBox* m_kCal = nullptr; QLineEdit* m_kCalName = nullptr; QTableWidget* m_kPts = nullptr; class PlotView* m_kPlot = nullptr;
+  +    QVector<qint64> m_kCalIds; QStringList m_kCalNames; QVector<QJsonObject> m_kCalData;   // calibrations de la cuve affichee
+  +    qint64 m_kSavedCal = -1;                                                            // a reselectionner apres « Enregistrer »
+  +    void loadCalibrations(QSqlDatabase& db, const QString& cuve, qint64 select = -1);
+  +    void showCalibration(int index);
+  +    void updateCalPlot();
+  +    bool saveCalibration(QSqlDatabase& db, const QString& cuve, QString* err);
+  +    void deleteCalibration();
+       // operateur
+       QLineEdit *m_oNom, *m_oPrenom, *m_oLogin;
+   };
+  --------------------------------------------------------------------------
+
+==============================================================================
+3. Source — include de la courbe
+==============================================================================
+PlotView sert à l'aperçu de la réponse de la cuve.
+
+  >>> Fichier : src/DbManagerPage.cpp   (vers la ligne 2)
+  --------------------------------------------------------------------------
+   // v45 : gestion guidee des catalogues de Test.db. Voir DbManagerPage.h.
+   #include "DbManagerPage.h"
+   #include "Catalog.h"
+  +#include "PlotView.h"
+   
+   #include <QCheckBox>
+   #include <QComboBox>
+  --------------------------------------------------------------------------
+
+==============================================================================
+4. Source — formulaire de la cuve (dans buildForms)
+==============================================================================
+Remplace le texte d'aide de la cuve et ajoute toute la partie « Calibration de correction », avec l'import CSV.
+
+  >>> Fichier : src/DbManagerPage.cpp   (vers la ligne 328)
+  --------------------------------------------------------------------------
+       f->addRow("Nom", m_xName); f->addRow("Référence", m_xRef); f->addRow("Description", m_xDesc);
+       m_forms->addWidget(p);
+       // --- cuve
+  -    p = page("Cuve", "Fiche descriptive : elle ne crée pas de calibration de correction de cuve.", &f);
+  +    p = page("Cuve", "Fiche de la cuve et ses calibrations de correction (réponse de la cuve), proposées dans Hydrophone › Géométrie et correction de cuve.", &f);
+       m_kName = new QLineEdit; m_kDesc = new QPlainTextEdit; m_kDesc->setFixedHeight(70);
+       f->addRow("Nom", m_kName); f->addRow("Description", m_kDesc);
+  +    {   // v62 : calibration de correction de cuve
+  +        auto* calHelp = new QLabel("Calibration de correction : réponse de la cuve pour UNE géométrie (distance, profondeurs). "
+  +                                   "Écart = mesure en cuve − valeur en champ libre, en dB (positif : la cuve renforce le signal). "
+  +                                   "Au moins deux points, fréquences strictement croissantes. Elle est enregistrée avec la cuve par « Enregistrer ».");
+  +        calHelp->setWordWrap(true); calHelp->setObjectName("help"); f->addRow(calHelp);
+  +        m_kCal = new QComboBox; m_kCalName = new QLineEdit; m_kCalName->setPlaceholderText("ex. Cuve de test — d 1 m, prof. 1 m");
+  +        m_kPts = makeTable({"Fréquence (Hz)", "Écart de la cuve (dB)"}, 6);
+  +        auto* kImp = new QPushButton("Importer un CSV…");
+  +        auto* kDel = new QPushButton("Supprimer cette calibration");
+  +        m_kPlot = new PlotView; m_kPlot->setLogX(true); m_kPlot->setLabels("fréquence (Hz)", "écart (dB)"); m_kPlot->setMinimumHeight(200);
+  +        f->addRow("Calibration", m_kCal); f->addRow("Nom de la calibration (indiquez la géométrie)", m_kCalName);
+  +        f->addRow("Points", tableWithButtons(m_kPts, "Ajouter un point", kImp)); f->addRow("Aperçu", m_kPlot); f->addRow(kDel);
+  +        connect(m_kCal, qOverload<int>(&QComboBox::activated), this, [this](int i) { showCalibration(i); });
+  +        connect(m_kPts, &QTableWidget::itemChanged, this, [this]() { updateCalPlot(); });
+  +        connect(m_kPts->model(), &QAbstractItemModel::rowsRemoved, this, [this]() { updateCalPlot(); });
+  +        connect(kDel, &QPushButton::clicked, this, &DbManagerPage::deleteCalibration);
+  +        connect(kImp, &QPushButton::clicked, this, [this]() {      // CSV : frequence ; ecart (ou deux colonnes de nombres) ; separateur ; , ou tabulation
+  +            const QString fn = QFileDialog::getOpenFileName(this, "Réponse de la cuve", QString(), "CSV (*.csv *.txt);;Tous (*)"); if (fn.isEmpty()) return;
+  +            QFile fi(fn); if (!fi.open(QIODevice::ReadOnly | QIODevice::Text)) { setStatus("Lecture impossible : " + fn, true); return; }
+  +            QTextStream in(&fi); QVector<QPair<double, double>> pts; int fCol = 0, sCol = 1; bool first = true;
+  +            while (!in.atEnd()) {
+  +                const QString line = in.readLine().trimmed(); if (line.isEmpty() || line.startsWith('#')) continue;
+  +                const QStringList c = line.split(QRegularExpression(line.contains(';') ? ";" : line.contains('\t') ? "\t" : ","));
+  +                if (first) { first = false; bool hdr = false;
+  +                    for (int k = 0; k < c.size(); ++k) { const QString h = c[k].trimmed().toLower();
+  +                        if (h.contains("freq")) { fCol = k; hdr = true; } else if (h.contains("ecart") || h.contains("écart") || h.contains("db") || h.contains("repons") || h.contains("répons")) { sCol = k; hdr = true; } }
+  +                    if (hdr) continue; }
+  +                double fv = 0, sv = 0; if (c.size() > std::max(fCol, sCol) && num(c[fCol], &fv) && num(c[sCol], &sv)) pts << qMakePair(fv, sv);
+  +            }
+  +            if (pts.size() < 2) { setStatus("CSV : moins de deux points lisibles.", true); return; }
+  +            QSignalBlocker b(m_kPts); m_kPts->setRowCount(0);
+  +            for (const auto& pt : pts) { const int r = m_kPts->rowCount(); m_kPts->insertRow(r); setCell(m_kPts, r, 0, fmt(pt.first)); setCell(m_kPts, r, 1, fmt(pt.second)); }
+  +            updateCalPlot();
+  +            setStatus(QString("%1 points importés : vérifiez, nommez la calibration puis cliquez sur « Enregistrer ».").arg(pts.size())); });
+  +    }
+       m_forms->addWidget(p);
+       // --- operateur
+       p = page("Opérateur", "Personnes qui enregistrent les configurations.", &f);
+  --------------------------------------------------------------------------
+
+==============================================================================
+5. Source — clearForm (nouvelle fiche / changement de fiche)
+==============================================================================
+Vide la partie calibration.
+
+  >>> Fichier : src/DbManagerPage.cpp   (vers la ligne 398)
+  --------------------------------------------------------------------------
+       for (auto* t : {m_vRatios, m_vImp, m_cCal, m_hPts}) t->setRowCount(0);
+       for (auto* b : {m_vDiff, m_cImp1M, m_cImp50, m_cDC, m_cAC}) b->setChecked(false);
+       m_xDesc->clear(); m_kDesc->clear(); m_notes->clear(); m_etat->setCurrentIndex(0); m_cJson.clear();
+  +    if (m_kCal) {                                                     // v62
+  +        m_kCalIds.clear(); m_kCalNames.clear(); m_kCalData.clear();
+  +        { QSignalBlocker b(m_kCal); m_kCal->clear(); m_kCal->addItem("＋ Nouvelle calibration"); }
+  +        m_kCalName->clear(); { QSignalBlocker b(m_kPts); m_kPts->setRowCount(0); } updateCalPlot();
+  +    }
+       m_tType->setCurrentIndex(1); m_tMin->setValue(-20); m_tMax->setValue(120);
+   }
+   
+  --------------------------------------------------------------------------
+
+==============================================================================
+6. Source — loadItem, cas Cuve
+==============================================================================
+Charge les calibrations de la cuve affichée (et resélectionne celle qu'on vient d'enregistrer).
+
+  >>> Fichier : src/DbManagerPage.cpp   (vers la ligne 467)
+  --------------------------------------------------------------------------
+           break;
+       case Cuve:
+           if (one(QString("nom, %1").arg(col("description")))) { m_kName->setText(q.value(0).toString()); m_kDesc->setPlainText(q.value(1).toString()); }
+  +        loadCalibrations(db, m_kName->text().trimmed(), m_kSavedCal); m_kSavedCal = -1;     // v62
+           break;
+       case Oper:
+           if (one(QString("\"Nom\", \"Prénom\", %1").arg(col("Identifiant_connexion")))) { m_oNom->setText(q.value(0).toString()); m_oPrenom->setText(q.value(1).toString()); m_oLogin->setText(q.value(2).toString()); }
+  --------------------------------------------------------------------------
+
+==============================================================================
+7. Source — writeItem, cas Cuve (dans la transaction de « Enregistrer »)
+==============================================================================
+Écrit la cuve, met à jour ses calibrations si elle a été renommée, puis écrit la calibration affichée.
+
+  >>> Fichier : src/DbManagerPage.cpp   (vers la ligne 614)
+  --------------------------------------------------------------------------
+           return upsert(db, t, id, {{"nom", n}, {"reference", m_xRef->text().trimmed()}, {"description", m_xDesc->toPlainText().trimmed()}}, err); }
+       case Cuve: {
+           const QString n = m_kName->text().trimmed(); if (n.isEmpty()) return fail("Nom obligatoire.");
+  -        return upsert(db, t, id, {{"nom", n}, {"description", m_kDesc->toPlainText().trimmed()}}, err); }
+  +        if (!upsert(db, t, id, {{"nom", n}, {"description", m_kDesc->toPlainText().trimmed()}}, err)) return false;
+  +        if (*id >= 0 && !m_cur.name.isEmpty() && m_cur.name != n && hasTable(db, "calibrations_cuve")) {   // v62 : cuve renommee -> calibrations suivent
+  +            QSqlQuery q(db); QVector<QPair<qint64, QString>> upd;
+  +            if (q.exec("SELECT id, caracteristiques FROM calibrations_cuve")) while (q.next()) {
+  +                QJsonObject o = QJsonDocument::fromJson(q.value(1).toString().toUtf8()).object();
+  +                if (o.value("cuve").toString() == m_cur.name) { o["cuve"] = n; upd << qMakePair(q.value(0).toLongLong(), QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))); } }
+  +            for (const auto& u : upd) if (!exec(db, "UPDATE calibrations_cuve SET caracteristiques = ? WHERE id = ?", {u.second, u.first}, err)) return false;
+  +        }
+  +        return saveCalibration(db, n, err); }
+       case Oper: {
+           if (m_oNom->text().trimmed().isEmpty() || m_oPrenom->text().trimmed().isEmpty()) return fail("Nom et prénom obligatoires.");
+           QVariantMap v{{"Nom", m_oNom->text().trimmed()}, {"Prénom", m_oPrenom->text().trimmed()}};
+  --------------------------------------------------------------------------
+
+==============================================================================
+8. Source — nouvelles fonctions + garde dans deleteItem
+==============================================================================
+À placer juste avant DbManagerPage::deleteItem() : loadCalibrations, showCalibration, updateCalPlot, saveCalibration, deleteCalibration. Puis, au début de deleteItem, le refus de supprimer une cuve qui a encore des calibrations.
+
+  >>> Fichier : src/DbManagerPage.cpp   (vers la ligne 664)
+  --------------------------------------------------------------------------
+       emit catalogChanged();
+   }
+   
+  +// ============================================================================ v62 : calibrations de cuve
+  +void DbManagerPage::loadCalibrations(QSqlDatabase& db, const QString& cuve, qint64 select)
+  +{
+  +    m_kCalIds.clear(); m_kCalNames.clear(); m_kCalData.clear();
+  +    if (!cuve.isEmpty() && hasTable(db, "calibrations_cuve")) {
+  +        QSqlQuery q(db);
+  +        if (q.exec("SELECT id, nom, caracteristiques FROM calibrations_cuve ORDER BY id")) while (q.next()) {
+  +            const QString n = q.value(1).toString(); const QJsonObject o = QJsonDocument::fromJson(q.value(2).toString().toUtf8()).object();
+  +            const QString owner = o.value("cuve").toString();
+  +            // rattachee par la cle "cuve" ; une calibration ancienne sans cette cle est rattachee si son nom commence par celui de la cuve
+  +            if (owner == cuve || (owner.isEmpty() && n.startsWith(cuve))) { m_kCalIds << q.value(0).toLongLong(); m_kCalNames << n; m_kCalData << o; }
+  +        }
+  +    }
+  +    int idx = 0; for (int i = 0; i < m_kCalIds.size(); ++i) if (m_kCalIds[i] == select) idx = i;
+  +    { QSignalBlocker b(m_kCal); m_kCal->clear(); m_kCal->addItems(m_kCalNames); m_kCal->addItem("＋ Nouvelle calibration"); m_kCal->setCurrentIndex(idx); }
+  +    showCalibration(idx);
+  +}
+  +
+  +void DbManagerPage::showCalibration(int i)
+  +{
+  +    QSignalBlocker b(m_kPts); m_kPts->setRowCount(0);
+  +    if (i >= 0 && i < m_kCalIds.size()) {
+  +        m_kCalName->setText(m_kCalNames[i]);
+  +        for (const auto& e : m_kCalData[i].value("courbe").toArray()) {
+  +            const QJsonArray pt = e.toArray(); const int r = m_kPts->rowCount(); m_kPts->insertRow(r);
+  +            setCell(m_kPts, r, 0, fmt(pt.at(0).toDouble())); setCell(m_kPts, r, 1, fmt(pt.at(1).toDouble())); }
+  +    } else m_kCalName->clear();
+  +    updateCalPlot();
+  +}
+  +
+  +void DbManagerPage::updateCalPlot()
+  +{
+  +    if (!m_kPlot) return;
+  +    QVector<QPointF> pts;
+  +    for (int r = 0; r < m_kPts->rowCount(); ++r) { double f, d; if (num(cell(m_kPts, r, 0), &f) && num(cell(m_kPts, r, 1), &d) && f > 0) pts << QPointF(f, d); }
+  +    std::sort(pts.begin(), pts.end(), [](const QPointF& a, const QPointF& b) { return a.x() < b.x(); });
+  +    if (pts.size() < 2) { m_kPlot->clear(); m_kPlot->setMessage("Au moins deux points (fréquence, écart) pour tracer la réponse de la cuve"); }
+  +    else m_kPlot->setCurve(pts, "#00d4ff");
+  +}
+  +
+  +// appelee dans la transaction de « Enregistrer » (fiche cuve) : rien a faire si aucun point et aucun nom
+  +bool DbManagerPage::saveCalibration(QSqlDatabase& db, const QString& cuve, QString* err)
+  +{
+  +    QJsonArray pts; double prev = 0; int n = 0;
+  +    for (int r = 0; r < m_kPts->rowCount(); ++r) {
+  +        const QString a = cell(m_kPts, r, 0), b = cell(m_kPts, r, 1); if (a.isEmpty() && b.isEmpty()) continue;
+  +        double f = 0, d = 0;
+  +        if (!num(a, &f) || !num(b, &d)) { *err = QString("Calibration, ligne %1 : fréquence et écart numériques attendus.").arg(r + 1); return false; }
+  +        if (f <= 0 || (n > 0 && f <= prev)) { *err = QString("Calibration, ligne %1 : fréquences positives et strictement croissantes.").arg(r + 1); return false; }
+  +        pts.append(QJsonArray{f, d}); prev = f; ++n;
+  +    }
+  +    const int i = m_kCal->currentIndex(); const bool existing = i >= 0 && i < m_kCalIds.size();
+  +    const QString name = m_kCalName->text().trimmed();
+  +    if (n == 0 && name.isEmpty()) return true;                         // pas de calibration saisie
+  +    if (n < 2) { *err = "Calibration : au moins deux points (fréquence, écart)."; return false; }
+  +    if (name.isEmpty()) { *err = "Calibration : donnez-lui un nom qui indique la géométrie (ex. « d 1 m, prof. 1 m »)."; return false; }
+  +    if (!hasTable(db, "calibrations_cuve") &&
+  +        !exec(db, "CREATE TABLE calibrations_cuve(id INTEGER PRIMARY KEY AUTOINCREMENT, nom TEXT, caracteristiques TEXT)", {}, err)) return false;
+  +    qint64 id = existing ? m_kCalIds[i] : -1;
+  +    { QSqlQuery q(db); q.prepare("SELECT id FROM calibrations_cuve WHERE nom = ?"); q.addBindValue(name);
+  +      if (q.exec()) while (q.next()) if (q.value(0).toLongLong() != id) { *err = QString("Une calibration « %1 » existe déjà.").arg(name); return false; } }
+  +    if (existing && name != m_kCalNames[i]) {                          // renommage : refuse si une configuration utilise l'ancien nom
+  +        const QStringList used = usedIn(db, m_kCalNames[i]);
+  +        if (!used.isEmpty()) { *err = QString("Renommage de la calibration refusé : « %1 » est utilisée par %2 configuration(s) (%3).").arg(m_kCalNames[i]).arg(used.size()).arg(used.mid(0, 3).join(", ")); return false; }
+  +    }
+  +    QJsonObject o = existing ? m_kCalData[i] : QJsonObject();          // cles non gerees ici conservees
+  +    o["cuve"] = cuve; o["courbe"] = pts;
+  +    if (!upsert(db, "calibrations_cuve", &id, {{"nom", name}, {"caracteristiques", QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))}}, err)) return false;
+  +    m_kSavedCal = id;
+  +    return true;
+  +}
+  +
+  +void DbManagerPage::deleteCalibration()
+  +{
+  +    const int i = m_kCal->currentIndex();
+  +    if (i < 0 || i >= m_kCalIds.size()) { showCalibration(-1); return; }      // « nouvelle » : on vide la saisie
+  +    const QString path = m_dbPath(), name = m_kCalNames[i]; QString err;
+  +    {
+  +        Conn c(path, false); if (!c.db.isOpen()) { setStatus(c.db.lastError().text(), true); return; }
+  +        const QStringList used = usedIn(c.db, name);
+  +        if (!used.isEmpty()) { setStatus(QString("Suppression refusée : la calibration « %1 » est utilisée par %2 configuration(s) (%3).").arg(name).arg(used.size()).arg(used.mid(0, 3).join(", ")), true); return; }
+  +    }
+  +    if (QMessageBox::question(this, "Supprimer", QString("Supprimer la calibration « %1 » de la base ?").arg(name)) != QMessageBox::Yes) return;
+  +    if (!backup(&err)) { setStatus(err, true); return; }
+  +    {
+  +        Conn c(path, true); if (!c.db.isOpen()) { setStatus(c.db.lastError().text(), true); return; }
+  +        if (!exec(c.db, "DELETE FROM calibrations_cuve WHERE id = ?", {m_kCalIds[i]}, &err)) { setStatus("Suppression impossible : " + err, true); return; }
+  +        loadCalibrations(c.db, m_kName->text().trimmed());
+  +    }
+  +    setStatus(QString("Calibration « %1 » supprimée (copie de sécurité : %2).").arg(name, QFileInfo(path + ".bak").fileName()));
+  +    emit catalogChanged();
+  +}
+  +
+   void DbManagerPage::deleteItem()
+   {
+       if (m_cur.id < 0) return;
+  +    if (m_cat == Cuve && !m_kCalIds.isEmpty()) {                      // v62 : pas de calibration orpheline
+  +        setStatus(QString("Suppression refusée : la cuve « %1 » a %2 calibration(s). Supprimez-les d’abord (« Supprimer cette calibration »).").arg(m_cur.name).arg(m_kCalIds.size()), true); return; }
+       const QString path = m_dbPath(); QString err;
+       {
+           Conn c(path, false); if (!c.db.isOpen()) { setStatus(c.db.lastError().text(), true); return; }
+  --------------------------------------------------------------------------
+

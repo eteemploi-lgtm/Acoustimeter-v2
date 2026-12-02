@@ -1,0 +1,316 @@
+#include "FgenOutput.h"
+#include <QLibrary>
+#include <QSettings>
+#include <QByteArray>
+#include <cstdint>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+typedef int32_t  ViStatus;
+typedef uint32_t ViSession;
+typedef uint16_t ViBoolean;
+typedef int32_t  ViInt32;
+typedef double   ViReal64;
+
+typedef ViStatus (*InitFn)(const char*, ViBoolean, ViBoolean, ViSession*);
+typedef ViStatus (*CloseFn)(ViSession);
+typedef ViStatus (*ModeFn)(ViSession, ViInt32);
+typedef ViStatus (*SetR64Fn)(ViSession, const char*, uint32_t, ViReal64);
+typedef ViStatus (*GetI32Fn)(ViSession, const char*, uint32_t, ViInt32*);
+typedef ViStatus (*CreateF64Fn)(ViSession, const char*, ViInt32, const ViReal64*, ViInt32*);
+typedef ViStatus (*ArbFn)(ViSession, const char*, ViInt32, ViReal64, ViReal64);
+typedef ViStatus (*RateFn)(ViSession, ViReal64);
+typedef ViStatus (*EnableFn)(ViSession, const char*, ViBoolean);
+typedef ViStatus (*VoidFn)(ViSession);
+typedef ViStatus (*ErrFn)(ViSession, ViStatus, char*);
+
+const ViInt32  kOutputModeArb = 1;              // NIFGEN_VAL_OUTPUT_ARB
+const uint32_t kAttrLoadImpedance = 1150220;     // NIFGEN_ATTRIBUTE_LOAD_IMPEDANCE (ViReal64) ; -1 = charge adaptee (50 Ohm)
+const uint32_t kAttrWaveformQuantum = 1250206, kAttrMinWaveformSize = 1250207, kAttrMaxWaveformSize = 1250208;   // NIFGEN_ATTRIBUTE_*
+const double   kMatchedLoad = -1.0;
+const double   kHighZ = 1e6;
+}
+
+FgenOutput::FgenOutput(QObject* parent) : QObject(parent) {}
+FgenOutput::~FgenOutput() { closeSession(); delete m_lib; }
+
+void FgenOutput::closeSession()
+{
+    if (m_lib && m_vi) {
+        if (auto a = (VoidFn)m_lib->resolve("niFgen_AbortGeneration")) a(m_vi);
+        if (auto c = (CloseFn)m_lib->resolve("niFgen_close")) c(m_vi);
+    }
+    m_vi = 0; m_handle = -1; m_running = false;
+}
+
+bool FgenOutput::fail(int st, const char* where)
+{
+    QString msg;
+    if (m_lib) if (auto e = (ErrFn)m_lib->resolve("niFgen_error_message")) { char buf[512] = {0}; e(m_vi, st, buf); msg = QString::fromLocal8Bit(buf).trimmed(); }
+    const QString t = QString("NI-FGEN [%1] code %2%3").arg(QString::fromLocal8Bit(where)).arg(st).arg(msg.isEmpty() ? QString() : " : " + msg);
+    emit log("err", t); emit status(false, "Sortie PXIe-5413 refusée : " + t);
+    return false;
+}
+
+void FgenOutput::start(const QVector<float>& x, double fs, const QString& resource, const QString& channel, bool highZ, double peakV)
+{
+    stop(QString());
+    if (x.size() < 2 || fs <= 0) { emit status(false, "Sortie PXIe-5413 : signal vide"); return; }
+    if (!m_lib) {
+        m_lib = new QLibrary("niFgen_64");
+        if (!m_lib->load()) { m_lib->setFileName("C:/Program Files/IVI Foundation/IVI/Bin/niFgen_64.dll");
+            if (!m_lib->load()) { emit status(false, "NI-FGEN : niFgen_64.dll non chargeable (" + m_lib->errorString() + ")"); return; } }
+    }
+    auto init = (InitFn)m_lib->resolve("niFgen_init"); auto mode = (ModeFn)m_lib->resolve("niFgen_ConfigureOutputMode");
+    auto setR = (SetR64Fn)m_lib->resolve("niFgen_SetAttributeViReal64"); auto create = (CreateF64Fn)m_lib->resolve("niFgen_CreateWaveformF64");
+    auto arb = (ArbFn)m_lib->resolve("niFgen_ConfigureArbWaveform"); auto rate = (RateFn)m_lib->resolve("niFgen_ConfigureSampleRate");
+    auto en = (EnableFn)m_lib->resolve("niFgen_ConfigureOutputEnabled"); auto go = (VoidFn)m_lib->resolve("niFgen_InitiateGeneration");
+    if (!init || !mode || !setR || !create || !arb || !rate || !en || !go || !m_lib->resolve("niFgen_close")) {
+        emit status(false, "NI-FGEN : fonctions introuvables dans la DLL (version de pilote inattendue)"); return; }
+
+    const QByteArray rs = resource.toLocal8Bit(), ch = channel.toLocal8Bit();
+    ViSession vi = 0; ViStatus st = init(rs.constData(), 0, 0, &vi);
+    m_vi = vi; if (st < 0) { fail(st, "init"); m_vi = 0; return; }
+    m_channel = channel;
+    if ((st = mode(vi, kOutputModeArb)) < 0) { fail(st, "ConfigureOutputMode"); closeSession(); return; }
+    if ((st = setR(vi, ch.constData(), kAttrLoadImpedance, highZ ? kHighZ : kMatchedLoad)) < 0) { fail(st, "LoadImpedance"); closeSession(); return; }
+    // Contraintes de la memoire de forme d'onde : taille multiple du quantum, comprise entre le minimum et le maximum
+    ViInt32 quantum = 1, minSz = 0, maxSz = 0;
+    if (auto g = (GetI32Fn)m_lib->resolve("niFgen_GetAttributeViInt32")) {
+        if (g(vi, ch.constData(), kAttrWaveformQuantum, &quantum) < 0 || quantum < 1) quantum = 1;
+        if (g(vi, ch.constData(), kAttrMinWaveformSize, &minSz) < 0) minSz = 0;
+        if (g(vi, ch.constData(), kAttrMaxWaveformSize, &maxSz) < 0) maxSz = 0;
+    }
+    QVector<double> d; d.reserve(x.size());
+    for (float v : x) d << (std::isfinite(v) ? std::clamp(double(v), -1.0, 1.0) : 0.0);
+    QString adapt;
+    const double kRate = rateFactor();
+    if (std::abs(kRate - 1.0) > 1e-3 && d.size() > 1) {   // v39 : la carte joue kRate fois trop vite -> kRate fois plus d'echantillons
+        const int m = std::max(2, int(std::lround(d.size() * kRate)));
+        QVector<double> r(m); const int n0 = d.size();
+        for (int j = 0; j < m; ++j) { const double t = j / kRate; const int a = std::min(int(t), n0 - 1), b = (a + 1) % n0; const double w = t - a; r[j] = d[a] * (1 - w) + d[b] * w; }
+        d = r; adapt += QString(" · correction de cadence ×%1 (réglage « Correction de cadence du 5413 »)").arg(kRate, 0, 'g', 4);
+    }
+    if (maxSz > 0 && d.size() > maxSz) { adapt += QString(" · WAV tronqué : %1 échantillons au lieu de %2 (mémoire de la carte)").arg(maxSz).arg(d.size()); d.resize(maxSz); }
+    if (minSz > 0 && d.size() < minSz) { const QVector<double> base = d; adapt += QString(" · signal répété pour atteindre la taille minimale (%1)").arg(minSz); while (d.size() < minSz) d += base; }
+    if (quantum > 1 && d.size() % quantum != 0) {
+        const int n = d.size() - d.size() % quantum;
+        if (n >= quantum) { adapt += QString(" · %1 dernier(s) échantillon(s) retiré(s) (taille multiple de %2)").arg(d.size() - n).arg(quantum); d.resize(n); }
+        else { while (d.size() % quantum != 0) d << d.last(); }
+    }
+    emit log("info", QString("NI-FGEN %1 : forme d'onde de %2 échantillons (min %3, max %4, multiple de %5)%6").arg(resource).arg(d.size()).arg(minSz).arg(maxSz).arg(quantum).arg(adapt));
+    ViInt32 h = -1;
+    QByteArray chUse = ch;
+    st = create(vi, chUse.constData(), d.size(), d.constData(), &h);
+    if (st < 0) {
+        // diagnostic : meme forme d'onde sans nom de voie, puis un petit sinus de 1024 points sur la voie demandee
+        const int st1 = st; ViInt32 h2 = -1;
+        // v62 : la voie vide "" pilote les 2 sorties, echantillons en alternance ao0, ao1, ao0, ao1...
+        // Le signal envoye est EXACTEMENT le meme qu'avant (meme forme d'onde d, meme correction x2, meme cadence) :
+        // on garde les echantillons de la voie choisie et on met a 0 ceux de l'autre voie.
+        const int slot = channel.trimmed().endsWith('1') ? 1 : 0;
+        QVector<double> il = d;
+        for (int i = 1 - slot; i < il.size(); i += 2) il[i] = 0.0;
+        int st2 = create(vi, "", il.size(), il.constData(), &h2);
+        bool interleaved = st2 >= 0;
+        if (!interleaved) {                                              // repli : ancien comportement (signal sur les 2 voies)
+            const int stIl = st2; h2 = -1;
+            st2 = create(vi, "", d.size(), d.constData(), &h2);
+            emit log("warn", QString("NI-FGEN : voie \"\" avec ao%1 seule refusée (code %2) ; ancienne méthode = %3").arg(slot).arg(stIl).arg(st2));
+        }
+        QVector<double> t(1024); for (int i = 0; i < t.size(); ++i) t[i] = std::sin(6.283185307179586 * i / t.size());
+        ViInt32 h3 = -1; const int st3 = create(vi, ch.constData(), t.size(), t.constData(), &h3);
+        emit log("warn", QString("NI-FGEN diagnostic : CreateWaveformF64 voie \"%1\" (%2 éch.) = %3 ; voie \"\" = %4 ; sinus 1024 éch. voie \"%1\" = %5")
+            .arg(channel).arg(d.size()).arg(st1).arg(st2).arg(st3));
+        if (st2 >= 0 && !interleaved) { h = h2; chUse = QByteArray(); st = st2; emit log("warn", "NI-FGEN : poursuite avec l'ancienne méthode (voie vide, ×2) : le choix ao0 / ao1 n'est pas respecté"); }
+        else if (st2 >= 0) { h = h2; chUse = QByteArray(); st = st2;
+            emit log("warn", QString("NI-FGEN : voie \"%1\" refusée → voie \"\" : signal sur ao%2 seulement (0 V sur ao%3), forme d'onde inchangée (%4 éch.)")
+                                 .arg(channel).arg(slot).arg(1 - slot).arg(il.size())); }
+        else if (st3 >= 0) { fail(st1, QString("CreateWaveformF64 refuse CETTE forme d'onde (%1 éch., min %2, max %3, multiple de %4) alors qu'un sinus de 1024 points est accepté : problème de taille").arg(d.size()).arg(minSz).arg(maxSz).arg(quantum).toLocal8Bit().constData()); closeSession(); return; }
+        else { fail(st1, QString("CreateWaveformF64, %1 échantillons, min %2, max %3, multiple de %4 ; même un sinus de 1024 points est refusé").arg(d.size()).arg(minSz).arg(maxSz).arg(quantum).toLocal8Bit().constData()); closeSession(); return; }
+    }
+    m_handle = h;
+    m_channel = QString::fromLocal8Bit(chUse);
+    if ((st = arb(vi, chUse.constData(), h, std::max(peakV, 1e-6), 0.0)) < 0) { fail(st, "ConfigureArbWaveform"); closeSession(); return; }
+    if ((st = rate(vi, fs)) < 0) { fail(st, "ConfigureSampleRate"); closeSession(); return; }
+    {   // v37 : diagnostic, cadence reellement appliquee par la carte (soupcon de signal joue 2x trop vite)
+        typedef ViStatus (*GetR64Fn)(ViSession, const char*, uint32_t, ViReal64*);
+        ViReal64 real = 0;
+        auto gr = (GetR64Fn)m_lib->resolve("niFgen_GetAttributeViReal64");
+        const ViStatus sr = gr ? gr(vi, "", 1250204, &real) : -1;   // NIFGEN_ATTR_ARB_SAMPLE_RATE
+        if (sr >= 0) emit log(std::abs(real - fs) > 1e-6 * fs ? "warn" : "info",
+                              QString("NI-FGEN : cadence demandée %1 Hz, cadence réelle %2 Hz (voie \"%3\")")
+                                  .arg(fs, 0, 'g', 9).arg(real, 0, 'g', 9).arg(QString::fromLocal8Bit(chUse)));
+        else emit log("warn", QString("NI-FGEN : cadence demandée %1 Hz, lecture de la cadence réelle impossible (code %2%3)")
+                                  .arg(fs, 0, 'g', 9).arg(sr).arg(gr ? "" : ", fonction absente de la DLL"));
+    }
+    {   // v37 diagnostic : cadence reellement appliquee par la carte (soupcon : signal joue 2x trop vite)
+        typedef ViStatus (*GetR64Fn)(ViSession, const char*, uint32_t, ViReal64*);
+        ViReal64 real = 0;
+        if (auto gr = (GetR64Fn)m_lib->resolve("niFgen_GetAttributeViReal64"))
+            if (gr(vi, "", 1250204, &real) >= 0)          // NIFGEN_ATTR_ARB_SAMPLE_RATE
+                emit log(std::abs(real - fs) > 1e-6 * fs ? "warn" : "info",
+                         QString("NI-FGEN : cadence demandée %1 Hz, cadence réelle %2 Hz (voie \"%3\")")
+                             .arg(fs, 0, 'g', 9).arg(real, 0, 'g', 9).arg(QString::fromLocal8Bit(chUse)));
+    }
+    if ((st = en(vi, chUse.constData(), 1)) < 0) { fail(st, "ConfigureOutputEnabled"); closeSession(); return; }
+    if ((st = go(vi)) < 0) { fail(st, "InitiateGeneration"); closeSession(); return; }
+    m_running = true;
+    const QString m = QString("Sortie PXIe-5413 (%1, voie %2) : %3 échantillons à %4 Hz, ±%5 V crête sur %6 — en boucle")
+        .arg(resource, channel).arg(d.size()).arg(fs, 0, 'g', 7).arg(peakV, 0, 'g', 5).arg(highZ ? "charge à vide" : "50 Ω");
+    emit log("ok", m); emit status(true, m);
+}
+
+QVector<double> FgenOutput::prepare(const QVector<float>& x, int quantum, int minSz, int maxSz, QString* adapt) const
+{
+    QVector<double> d; d.reserve(x.size());
+    for (float v : x) d << (std::isfinite(v) ? std::clamp(double(v), -1.0, 1.0) : 0.0);
+    const double kRate = rateFactor();
+    if (std::abs(kRate - 1.0) > 1e-3 && d.size() > 1) {
+        const int m = std::max(2, int(std::lround(d.size() * kRate)));
+        QVector<double> r(m); const int n0 = d.size();
+        for (int j = 0; j < m; ++j) { const double t = j / kRate; const int a = std::min(int(t), n0 - 1), b = (a + 1) % n0; const double w = t - a; r[j] = d[a] * (1 - w) + d[b] * w; }
+        d = r; *adapt += QString(" · correction de cadence ×%1").arg(kRate, 0, 'g', 4);
+    }
+    if (maxSz > 0 && d.size() > maxSz) { *adapt += QString(" · tronqué à %1 échantillons").arg(maxSz); d.resize(maxSz); }
+    if (minSz > 0 && d.size() < minSz) { const QVector<double> base = d; *adapt += " · répété (taille minimale)"; while (d.size() < minSz) d += base; }
+    if (quantum > 1 && d.size() % quantum != 0) {
+        const int n = d.size() - d.size() % quantum;
+        if (n >= quantum) d.resize(n); else while (d.size() % quantum != 0) d << d.last();
+    }
+    return d;
+}
+
+void FgenOutput::startDual(const QVector<float>& x0, const QVector<float>& x1, double fs, const QString& resource,
+                           bool highZ0, bool highZ1, double peak0, double peak1)
+{
+    stop(QString());
+    if (x0.size() < 2 || x1.size() < 2 || fs <= 0) { emit status(false, "Sortie PXIe-5413 (2 voies) : signal vide"); return; }
+    if (!m_lib) {
+        m_lib = new QLibrary("niFgen_64");
+        if (!m_lib->load()) { m_lib->setFileName("C:/Program Files/IVI Foundation/IVI/Bin/niFgen_64.dll");
+            if (!m_lib->load()) { emit status(false, "NI-FGEN : niFgen_64.dll non chargeable (" + m_lib->errorString() + ")"); return; } }
+    }
+    auto init2 = (InitFn)m_lib->resolve("niFgen_init"); auto mode = (ModeFn)m_lib->resolve("niFgen_ConfigureOutputMode");
+    auto setR = (SetR64Fn)m_lib->resolve("niFgen_SetAttributeViReal64"); auto create = (CreateF64Fn)m_lib->resolve("niFgen_CreateWaveformF64");
+    auto arb = (ArbFn)m_lib->resolve("niFgen_ConfigureArbWaveform"); auto rate = (RateFn)m_lib->resolve("niFgen_ConfigureSampleRate");
+    auto en = (EnableFn)m_lib->resolve("niFgen_ConfigureOutputEnabled"); auto go = (VoidFn)m_lib->resolve("niFgen_InitiateGeneration");
+    auto g = (GetI32Fn)m_lib->resolve("niFgen_GetAttributeViInt32");
+    if (!init2 || !mode || !setR || !create || !arb || !rate || !en || !go) { emit status(false, "NI-FGEN : fonctions introuvables dans la DLL"); return; }
+    const QByteArray rs = resource.toLocal8Bit();
+    ViSession vi = 0; ViStatus st = init2(rs.constData(), 0, 0, &vi);
+    m_vi = vi; if (st < 0) { fail(st, "init"); m_vi = 0; return; }
+    if ((st = mode(vi, kOutputModeArb)) < 0) { fail(st, "ConfigureOutputMode"); closeSession(); return; }
+    const QVector<float>* xs[2] = {&x0, &x1}; const bool hz[2] = {highZ0, highZ1}; const double pk[2] = {peak0, peak1};
+    // v62 : noms de voie donnes par le pilote (au lieu de "0" / "1" ecrits en dur) + diagnostic dans le journal
+    QByteArray chName[2] = {"0", "1"};
+    {
+        typedef ViStatus (*ChNameFn)(ViSession, ViInt32, ViInt32, char*);
+        ViInt32 nCh = -1; if (g) g(vi, "", 1050203, &nCh);                  // NIFGEN_ATTR_CHANNEL_COUNT
+        QStringList seen;
+        if (auto gn = (ChNameFn)m_lib->resolve("niFgen_GetChannelName"))
+            for (int i = 1; i <= std::max<ViInt32>(nCh, 2) && i <= 4; ++i) {   // index 1, 2, ... (base 1)
+                char buf[256] = {0}; const ViStatus sn = gn(vi, i, sizeof(buf), buf);
+                seen << (sn >= 0 ? QString("\"%1\"").arg(QString::fromLocal8Bit(buf)) : QString("erreur %1").arg(sn));
+                if (sn >= 0 && buf[0] && i <= 2) chName[i - 1] = QByteArray(buf);
+            }
+        else seen << "niFgen_GetChannelName absente de la DLL";
+        emit log("info", QString("NI-FGEN 2 voies : %1 voie(s) annoncée(s), noms : %2 → utilisés : \"%3\" et \"%4\"")
+                             .arg(nCh).arg(seen.join(", ")).arg(QString::fromLocal8Bit(chName[0]), QString::fromLocal8Bit(chName[1])));
+    }
+    QStringList info;
+    for (int c = 0; c < 2; ++c) {
+        const QByteArray ch = chName[c];
+        if ((st = setR(vi, ch.constData(), kAttrLoadImpedance, hz[c] ? kHighZ : kMatchedLoad)) < 0) { fail(st, QString("LoadImpedance voie %1").arg(c).toLocal8Bit().constData()); closeSession(); return; }
+        ViInt32 quantum = 1, minSz = 0, maxSz = 0;
+        if (g) { if (g(vi, ch.constData(), kAttrWaveformQuantum, &quantum) < 0 || quantum < 1) quantum = 1;
+                 if (g(vi, ch.constData(), kAttrMinWaveformSize, &minSz) < 0) minSz = 0;
+                 if (g(vi, ch.constData(), kAttrMaxWaveformSize, &maxSz) < 0) maxSz = 0; }
+        QString adapt; const QVector<double> d = prepare(*xs[c], quantum, minSz, maxSz, &adapt);
+        ViInt32 h = -1;
+        if ((st = create(vi, ch.constData(), d.size(), d.constData(), &h)) < 0) {
+            // v62 : diagnostic, un sinus de 1024 points sur la meme voie : accepte = taille en cause, refuse = nom de voie en cause
+            QVector<double> t(1024); for (int i = 0; i < t.size(); ++i) t[i] = std::sin(6.283185307179586 * i / t.size());
+            ViInt32 h3 = -1; const ViStatus st3 = create(vi, ch.constData(), t.size(), t.constData(), &h3);
+            emit log("warn", QString("NI-FGEN 2 voies, diagnostic voie \"%1\" : forme d'onde %2 éch. = %3 ; sinus 1024 éch. = %4 (min %5, max %6, multiple de %7)")
+                                 .arg(QString::fromLocal8Bit(ch)).arg(d.size()).arg(st).arg(st3).arg(minSz).arg(maxSz).arg(quantum));
+            if (c == 0) {
+                // v62 : la carte refuse les voies nommees mais accepte la voie vide "" (= les 2 voies, echantillons en alternance ao0, ao1...).
+                // Chaque voie recoit EXACTEMENT ce qu'elle recevrait seule (forme d'onde preparee, correction x2 comprise) :
+                // positions paires = forme d'onde de l'ampli 1 (ao0), positions impaires = forme d'onde de l'ampli 2 (ao1).
+                if ((st = setR(vi, chName[1].constData(), kAttrLoadImpedance, hz[1] ? kHighZ : kMatchedLoad)) < 0) { fail(st, "LoadImpedance voie 1"); closeSession(); return; }
+                const double gain = std::max({pk[0], pk[1], 1e-6});           // un seul gain pour "" : l'ecart de niveau passe dans les donnees
+                QString ad0, ad1;
+                const QVector<double> dd[2] = {prepare(x0, quantum, minSz, maxSz, &ad0), prepare(x1, quantum, minSz, maxSz, &ad1)};
+                int n = std::max(dd[0].size(), dd[1].size());
+                if (n % 2) ++n;
+                if (quantum > 1 && n % quantum) n += quantum - n % quantum;
+                if (maxSz > 0 && n > maxSz) n = maxSz - maxSz % std::max(2, int(quantum));
+                QVector<double> il(n, 0.0);
+                QStringList rep;
+                for (int c2 = 0; c2 < 2; ++c2) {
+                    const QVector<double>& w = dd[c2]; const int L = int(w.size()); const double k = pk[c2] / gain;
+                    if (L < 1) continue;
+                    for (int i = c2; i < n; i += 2) il[i] = w[i % L] * k;
+                    if (L < n) rep << QString("ao%1 : %2 éch. répété %3 fois%4").arg(c2).arg(L).arg(double(n) / L, 0, 'g', 4)
+                                          .arg(n % L ? " (non entier : saut à la reprise de la boucle)" : "");
+                }
+                if (!rep.isEmpty()) emit log("warn", "NI-FGEN 2 voies : longueurs différentes, " + rep.join(" · "));
+                ViInt32 hi = -1;
+                if ((st = create(vi, "", il.size(), il.constData(), &hi)) < 0) { fail(st, QString("CreateWaveformF64 voie \"\" entrelacée (%1 éch.)").arg(il.size()).toLocal8Bit().constData()); closeSession(); return; }
+                if ((st = arb(vi, "", hi, gain, 0.0)) < 0) { fail(st, "ConfigureArbWaveform voie \"\" entrelacée"); closeSession(); return; }
+                if ((st = rate(vi, fs)) < 0) { fail(st, "ConfigureSampleRate"); closeSession(); return; }
+                if ((st = en(vi, "", 1)) < 0) { fail(st, "ConfigureOutputEnabled voie \"\""); closeSession(); return; }
+                if ((st = go(vi)) < 0) { fail(st, "InitiateGeneration"); closeSession(); return; }
+                m_running = true; m_channel = QString(); m_handle = -1;
+                const QString m = QString("Sortie PXIe-5413 (%1, 2 voies sur la voie \"\") : %2 éch. à %3 Hz, formes d'onde inchangées · ao0 ±%4 V crête, ao1 ±%5 V crête")
+                                      .arg(resource).arg(n).arg(fs, 0, 'g', 7).arg(pk[0], 0, 'g', 5).arg(pk[1], 0, 'g', 5);
+                emit log("warn", m); emit status(true, m);
+                return;
+            }
+            fail(st, QString("CreateWaveformF64 voie %1 (%2 éch.) — la carte refuse peut-être le nom de voie ; essayez un seul ampli AB").arg(c).arg(d.size()).toLocal8Bit().constData()); closeSession(); return; }
+        if ((st = arb(vi, ch.constData(), h, std::max(pk[c], 1e-6), 0.0)) < 0) { fail(st, QString("ConfigureArbWaveform voie %1").arg(c).toLocal8Bit().constData()); closeSession(); return; }
+        info << QString("ao%1 : %2 éch., ±%3 V crête, %4%5").arg(c).arg(d.size()).arg(pk[c], 0, 'g', 5).arg(hz[c] ? "charge à vide" : "50 Ω").arg(adapt);
+    }
+    if ((st = rate(vi, fs)) < 0) { fail(st, "ConfigureSampleRate"); closeSession(); return; }
+    for (int c = 0; c < 2; ++c) { const QByteArray ch = chName[c];
+        if ((st = en(vi, ch.constData(), 1)) < 0) { fail(st, QString("ConfigureOutputEnabled voie %1").arg(c).toLocal8Bit().constData()); closeSession(); return; } }
+    if ((st = go(vi)) < 0) { fail(st, "InitiateGeneration"); closeSession(); return; }
+    m_running = true; m_channel = "0"; m_handle = -1;      // setPeak (niveau Live) non pris en charge en mode 2 voies
+    const QString m = QString("Sortie PXIe-5413 (%1, 2 voies) à %2 Hz — en boucle · %3").arg(resource).arg(fs, 0, 'g', 7).arg(info.join(" · "));
+    emit log("ok", m); emit status(true, m);
+}
+
+bool FgenOutput::validRateFactor(double k)
+{
+    for (double v : {0.25, 0.5, 1.0, 2.0, 3.0, 4.0}) if (std::abs(k - v) < 1e-3) return true;
+    return false;
+}
+
+double FgenOutput::rateFactor()   // v40 : seules les valeurs 0,25 / 0,5 / 1 / 2 / 3 / 4 sont admises (une valeur aberrante, ex. 7,014, revient a 1)
+{
+    const double k = QSettings().value("fgen/rateFactor2", 2.0).toDouble();
+    return validRateFactor(k) ? k : 1.0;
+}
+
+void FgenOutput::setRateFactor(double k) { QSettings().setValue("fgen/rateFactor2", validRateFactor(k) ? k : 1.0); }
+
+void FgenOutput::setPeak(double peakV)
+{
+    if (!m_running || !m_lib || !m_vi || m_handle < 0) return;
+    auto abort = (VoidFn)m_lib->resolve("niFgen_AbortGeneration"); auto arb = (ArbFn)m_lib->resolve("niFgen_ConfigureArbWaveform"); auto go = (VoidFn)m_lib->resolve("niFgen_InitiateGeneration");
+    if (!abort || !arb || !go) return;
+    const QByteArray ch = m_channel.toLocal8Bit(); ViStatus st;
+    abort(m_vi);                                                             // le gain ne se change pas pendant la generation
+    if ((st = arb(m_vi, ch.constData(), m_handle, std::max(peakV, 1e-6), 0.0)) < 0) { fail(st, "ConfigureArbWaveform(niveau)"); closeSession(); return; }
+    if ((st = go(m_vi)) < 0) { fail(st, "InitiateGeneration(niveau)"); closeSession(); return; }
+}
+
+void FgenOutput::stop(const QString& why)
+{
+    const bool was = m_running;
+    if (m_lib && m_vi) if (auto en = (EnableFn)m_lib->resolve("niFgen_ConfigureOutputEnabled")) en(m_vi, m_channel.toLocal8Bit().constData(), 0);
+    closeSession();
+    if (was) emit log("info", "Sortie PXIe-5413 coupée" + (why.isEmpty() ? QString() : " : " + why));
+}
